@@ -302,6 +302,7 @@ public class ServerMetrics {
             fs = FileStream.Append(path);
             fs.WriteFrom((nint)line, line.Length);
         } catch (Exception _ex) {
+            // best-effort: ignore non-fatal log/telemetry write failure
         } finally {
             if (fs != null) { fs.Close(); }
         }
