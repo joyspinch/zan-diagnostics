@@ -1,0 +1,68 @@
+{
+  "array_local_free": {
+    "arc": true,
+    "out": "tests/conformance/array_local_free.out",
+    "plain": true,
+    "src": "tests/conformance/array_local_free.zan"
+  },
+  "diag_metrics_series": {
+    "arc": true,
+    "out": "tests/conformance/diag_metrics_series.out",
+    "src": "tests/conformance/diag_metrics_series.zan"
+  },
+  "gate_spurious_prevention": {
+    "arc": true,
+    "out": "tests/conformance/gate_spurious_prevention.out",
+    "src": "tests/conformance/gate_spurious_prevention.zan"
+  },
+  "gate_wait_timeout": {
+    "arc": true,
+    "out": "tests/conformance/gate_wait_timeout.out",
+    "src": "tests/conformance/gate_wait_timeout.zan"
+  },
+  "log_hardening": {
+    "arc": true,
+    "out": "tests/conformance/log_hardening.out",
+    "src": "tests/conformance/log_hardening.zan"
+  },
+  "log_rolling_file": {
+    "arc": true,
+    "out": "tests/conformance/log_rolling_file.out",
+    "src": "tests/conformance/log_rolling_file.zan"
+  },
+  "log_structured": {
+    "arc": true,
+    "out": "tests/conformance/log_structured.out",
+    "src": "tests/conformance/log_structured.zan"
+  },
+  "process_control_smoke": {
+    "arc": true,
+    "out": "tests/conformance/process_control_smoke.out",
+    "src": "tests/conformance/process_control_smoke.zan"
+  },
+  "process_lifecycle_api": {
+    "arc": true,
+    "out": "tests/conformance/process_lifecycle_api.out",
+    "src": "tests/conformance/process_lifecycle_api.zan"
+  },
+  "process_list_smoke": {
+    "arc": true,
+    "out": "tests/conformance/process_list_smoke.out",
+    "src": "tests/conformance/process_list_smoke.zan"
+  },
+  "prometheus_text": {
+    "arc": true,
+    "out": "tests/conformance/prometheus_text.out",
+    "src": "tests/conformance/prometheus_text.zan"
+  },
+  "servermetrics_snapshot": {
+    "arc": true,
+    "out": "tests/conformance/servermetrics_snapshot.out",
+    "src": "tests/conformance/servermetrics_snapshot.zan"
+  },
+  "win_serviceprocess_smoke": {
+    "arc": true,
+    "out": "tests/conformance/win_serviceprocess_smoke.out",
+    "src": "tests/conformance/win_serviceprocess_smoke.zan"
+  }
+}
