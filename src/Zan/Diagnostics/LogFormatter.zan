@@ -19,9 +19,8 @@ public class LogFormatter {
         return LogFormatter.Text(e);
     }
 
-    private static byte[] EnsureCap(byte[] buf, int used, long need, out nint bp) {
+    private static byte[] EnsureCap(byte[] buf, int used, long need) {
         if (need <= (long)buf.Length) {
-            bp = (nint)buf;
             return buf;
         }
         if (need > 2147483591L) {
@@ -35,9 +34,7 @@ public class LogFormatter {
         }
         if (capL > 2147483591L) { capL = 2147483591L; }
         byte[] grown = new byte[(int)capL];
-        nint gp = (nint)grown;
-        if (used > 0) { NativeMemory.Copy(gp, (nint)buf, used); }
-        bp = gp;
+        if (used > 0) { Buffer.BlockCopy(buf, 0, grown, 0, used); }
         return grown;
     }
 
@@ -90,13 +87,12 @@ public class LogFormatter {
         int est = (int)estL;
 
         byte[] buf = new byte[est];
-        nint bp = (nint)buf;
         int cap = est;
         int pos = 0;
 
         DateTime ts = e.timestamp;
         if (ts != null) {
-            Span<byte> dst = new Span<byte>(bp, cap);
+            Span<byte> dst = new Span<byte>((nint)buf, cap);
             int y = ts.year < 0 ? (0 - ts.year) : ts.year;
             dst[0] = (byte)(48 + (y / 1000) % 10);
             dst[1] = (byte)(48 + (y / 100) % 10);
@@ -120,11 +116,11 @@ public class LogFormatter {
             pos = 19;
         }
         {
-            Span<byte> dst = new Span<byte>(bp, cap);
+            Span<byte> dst = new Span<byte>((nint)buf, cap);
             dst[pos] = 32;
             dst[pos + 1] = 91;
             pos = pos + 2;
-            NativeMemory.Copy(bp + (nint)pos, (nint)lvl, lvl.Length);
+            Buffer.CopyString(lvl, buf, pos);
             pos = pos + lvl.Length;
             dst[pos] = 93;
             dst[pos + 1] = 32;
@@ -134,7 +130,7 @@ public class LogFormatter {
                 dst[pos] = 32;
                 dst[pos + 1] = 91;
                 pos = pos + 2;
-                NativeMemory.Copy(bp + (nint)pos, (nint)cat, catLen);
+                Buffer.CopyString(cat, buf, pos);
                 pos = pos + catLen;
                 dst[pos] = 93;
                 pos = pos + 1;
@@ -142,7 +138,7 @@ public class LogFormatter {
             dst[pos] = 32;
             pos = pos + 1;
             if (msgLen > 0) {
-                NativeMemory.Copy(bp + (nint)pos, (nint)msg, msgLen);
+                Buffer.CopyString(msg, buf, pos);
                 pos = pos + msgLen;
             }
         }
@@ -153,13 +149,13 @@ public class LogFormatter {
                 int sl = sc != null ? sc.Length : 0;
                 long needScope = (long)pos + 4L + (long)sl;
                 if (needScope > (long)cap) {
-                    buf = LogFormatter.EnsureCap(buf, pos, needScope, out bp);
+                    buf = LogFormatter.EnsureCap(buf, pos, needScope);
                     cap = buf.Length;
                 }
                 buf[pos] = 32; buf[pos + 1] = 61; buf[pos + 2] = 62; buf[pos + 3] = 32;
                 pos = pos + 4;
                 if (sl > 0) {
-                    NativeMemory.Copy(bp + (nint)pos, (nint)sc, sl);
+                    Buffer.CopyString(sc, buf, pos);
                     pos = pos + sl;
                 }
             }
@@ -176,28 +172,28 @@ public class LogFormatter {
                 int vl = v != null ? v.Length : 0;
                 long needField = (long)pos + 2L + (long)kl + (long)vl;
                 if (needField > (long)cap) {
-                    buf = LogFormatter.EnsureCap(buf, pos, needField, out bp);
+                    buf = LogFormatter.EnsureCap(buf, pos, needField);
                     cap = buf.Length;
                 }
                 buf[pos] = 32;
                 pos = pos + 1;
                 if (kl > 0) {
-                    NativeMemory.Copy(bp + (nint)pos, (nint)k, kl);
+                    Buffer.CopyString(k, buf, pos);
                     pos = pos + kl;
                 }
                 buf[pos] = 61;
                 pos = pos + 1;
                 if (vl > 0) {
-                    NativeMemory.Copy(bp + (nint)pos, (nint)v, vl);
+                    Buffer.CopyString(v, buf, pos);
                     pos = pos + vl;
                 }
             }
         }
         if ((long)pos + 1L > (long)cap) {
-            buf = LogFormatter.EnsureCap(buf, pos, (long)pos + 1L, out bp);
+            buf = LogFormatter.EnsureCap(buf, pos, (long)pos + 1L);
         }
         buf[pos] = 10;
-        return NativeMemory.GetString(bp, 0, pos + 1);
+        return Buffer.GetString(buf, 0, pos + 1);
     }
 
     // JSON 形态：time/level/pid/wid/[traceId]/[spanId]/[category]/msg/[scopes]/[fields]

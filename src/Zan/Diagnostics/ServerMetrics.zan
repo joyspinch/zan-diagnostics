@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using Zan.Json;
 using System.Threading;
@@ -9,25 +10,6 @@ namespace Zan.Diagnostics;
 // 进程内服务器指标聚合器（单例经 Global()）：请求/查询吞吐与延迟、
 // 慢操作环形缓冲、每秒序列，以及 /admin/stats 形状的 JSON 快照。
 public class ServerMetrics {
-    #if WINDOWS
-    [DllImport("kernel32", EntryPoint = "GetCurrentProcess")]
-    private static extern nint GetCurrentProcess();
-    [DllImport("kernel32", EntryPoint = "GetProcessTimes")]
-    private static extern int GetProcessTimes(nint h, string cre, string ex, string kern, string usr);
-    [DllImport("psapi", EntryPoint = "GetProcessMemoryInfo")]
-    private static extern int GetProcessMemoryInfo(nint h, string counters, int cb);
-    #endif
-    #if MACOS
-    // libSystem: struct rusage (user/system CPU) and proc_pid_rusage
-    // (rusage_info_v0.ri_resident_size -- the current resident set).
-    [DllImport("crt", EntryPoint = "getrusage")]
-    private static extern int getrusage(int who, string usage);
-    [DllImport("crt", EntryPoint = "proc_pid_rusage")]
-    private static extern int proc_pid_rusage(int pid, int flavor, string buffer);
-    #endif
-
-    [DllImport("crt", EntryPoint = "zan_monotonic_us")]
-    private static extern long NativeMonotonicUs();
 
     private static const int SHARD_COUNT = 32;
 
@@ -369,88 +351,21 @@ public class ServerMetrics {
 
     // ---- OS probes ----
 
-    // 从 `buf` 的 `off` 起按小端读 `n` 字节为整数（探针缓冲区用，按位移避免 64 位有符号乘法溢出）。
-    private static long LeInt(byte[] buf, int off, int n) {
-        long v = 0L;
-        for (int k = 0; k < n && k < 8; k = k + 1) {
-            v = v | (((long)(buf[off + k] & 255)) << (k * 8));
-        }
-        return v;
-    }
-
     public static long MonoMicros() {
-        return NativeMonotonicUs();
+        return Stopwatch.GetMicroseconds();
     }
 
-    // 与 MonoMicros 统一源自 zan_monotonic_us，避免 Windows 上 GetTickCount64 与 QPC 纪元不一致导致序列桶错位。
+    // 与 MonoMicros 统一源自 Stopwatch.GetMicroseconds，避免 Windows 上 GetTickCount64 与 QPC 纪元不一致导致序列桶错位。
     public static long MonoMillis() {
-        return NativeMonotonicUs() / 1000L;
+        return Stopwatch.GetMicroseconds() / 1000L;
     }
 
     public static long CpuMillis() {
-        #if WINDOWS
-        nint h = GetCurrentProcess();
-        byte[] cre = new byte[8];
-        byte[] ex = new byte[8];
-        byte[] kern = new byte[8];
-        byte[] usr = new byte[8];
-        int ok = GetProcessTimes(h, cre, ex, kern, usr);
-        long k = ServerMetrics.LeInt(kern, 0, 8);
-        long u = ServerMetrics.LeInt(usr, 0, 8);
-        if (ok == 0) { return 0 - 1; }
-        return (k + u) / 10000;  // 100ns units -> ms
-        #elif LINUX
-        if (!File.Exists("/proc/self/stat")) { return 0 - 1; }
-        string s = File.ReadAllText("/proc/self/stat");
-        int rp = ServerMetrics.LastIndexOf(s, ")");
-        if (rp < 0 || rp + 2 >= s.Length) { return 0 - 1; }
-        string rest = s.Substring(rp + 2, s.Length - (rp + 2));
-        List<string> f = ServerMetrics.SplitWs(rest);
-        if (f.Count < 13) { return 0 - 1; }
-        try {
-            long utime = Convert.ToInt64(f[11]);
-            long stime = Convert.ToInt64(f[12]);
-            return (utime + stime) * 10;  // assumes 100 Hz USER_HZ -> *1000/100
-        } catch (Exception _ex) {
-            return 0 - 1;
-        }
-        #elif MACOS
-        // struct rusage: ru_utime and ru_stime are timevals (i64 seconds,
-        // i32 microseconds + padding on Darwin)
-        byte[] ru = new byte[144];
-        if (getrusage(0, ru) != 0) { return 0 - 1; }
-        long us = ServerMetrics.LeInt(ru, 0, 8) * 1000000 + ServerMetrics.LeInt(ru, 8, 4)
-            + ServerMetrics.LeInt(ru, 16, 8) * 1000000 + ServerMetrics.LeInt(ru, 24, 4);
-        return us / 1000;
-        #else
-        return 0 - 1;
-        #endif
+        return ProcessMetrics.CpuMillis();
     }
 
     public static long MemoryRssBytes() {
-        #if WINDOWS
-        nint h = GetCurrentProcess();
-        byte[] c = new byte[72];
-        int ok = GetProcessMemoryInfo(h, c, 72);
-        long rss = ServerMetrics.LeInt(c, 16, 8);  // WorkingSetSize
-        if (ok == 0) { return 0 - 1; }
-        return rss;
-        #elif LINUX
-        if (!File.Exists("/proc/self/statm")) { return 0 - 1; }
-        string s = File.ReadAllText("/proc/self/statm");
-        List<string> f = ServerMetrics.SplitWs(s);
-        if (f.Count < 2) { return 0 - 1; }
-        long residentPages = Convert.ToInt64(f[1]);
-        return residentPages * 4096;
-        #elif MACOS
-        // rusage_info_v0: uuid[16], then u64 user/system time, pkg idle and
-        // interrupt wakeups, pageins, wired size, resident size (offset 64)
-        byte[] info = new byte[256];
-        if (proc_pid_rusage(Environment.ProcessId, 0, info) != 0) { return 0 - 1; }
-        return ServerMetrics.LeInt(info, 64, 8);
-        #else
-        return 0 - 1;
-        #endif
+        return ProcessMetrics.MemoryRssBytes();
     }
 
     // 字符 `ch` 在 `s` 中最后一次出现的下标，找不到返回 -1。
@@ -549,9 +464,8 @@ public class ServerMetrics {
         if (path == null) { return ""; }
         int n = path.Length;
         if (n == 0) { return ""; }
-        nint pp = (nint)path;
-        Span<byte> sp = new Span<byte>(pp, n);
-        int q = NativeMemory.Find(pp, 0, 63, n);
+        Span<byte> sp = new Span<byte>((nint)path, n);
+        int q = Buffer.IndexOf(path, 0, n, 63);
         if (q < 0) { q = n; }
 
         int outLen = 0;
@@ -576,8 +490,7 @@ public class ServerMetrics {
             return q == n ? path : path.Substring(0, q);
         }
         byte[] buf = new byte[outLen];
-        nint bp = (nint)buf;
-        Span<byte> dst = new Span<byte>(bp, outLen);
+        Span<byte> dst = new Span<byte>((nint)buf, outLen);
         int w = 0;
         i = 0;
         first = true;
@@ -590,13 +503,13 @@ public class ServerMetrics {
                 dst[w] = 58; dst[w + 1] = 105; dst[w + 2] = 100;
                 w = w + 3;
             } else if (i > st) {
-                NativeMemory.Copy(bp + (nint)w, pp + (nint)st, i - st);
+                Buffer.CopyString(path, st, buf, w, i - st);
                 w = w + (i - st);
             }
             if (i >= q) { break; }
             i = i + 1;
         }
-        return NativeMemory.GetString(bp, 0, w);
+        return Buffer.GetString(buf, 0, w);
     }
 
     void RecordQuery(string sql, long us) {
@@ -614,11 +527,9 @@ public class ServerMetrics {
         if (sql == null) { return ""; }
         int n = sql.Length;
         if (n == 0) { return ""; }
-        nint spPtr = (nint)sql;
-        Span<byte> src = new Span<byte>(spPtr, n);
+        Span<byte> src = new Span<byte>((nint)sql, n);
         byte[] buf = new byte[n];
-        nint bp = (nint)buf;
-        Span<byte> dst = new Span<byte>(bp, n);
+        Span<byte> dst = new Span<byte>((nint)buf, n);
         int w = 0;
         int i = 0;
         int holes = 0;
@@ -667,7 +578,7 @@ public class ServerMetrics {
                 i = i + 1;
             }
             int seg = i - st;
-            NativeMemory.Copy(bp + (nint)w, spPtr + (nint)st, seg);
+            Buffer.CopyString(sql, st, buf, w, seg);
             w = w + seg;
             lastSpace = false;
         }
@@ -686,7 +597,7 @@ public class ServerMetrics {
             if (c != 32 && c != 9 && c != 10 && c != 13) { break; }
             end = end - 1;
         }
-        return start < end ? NativeMemory.GetString(bp, start, end - start) : "";
+        return start < end ? Buffer.GetString(buf, start, end - start) : "";
     }
 
     private static int CollapsePlaceholdersInPlace(Span<byte> dst, int len) {
