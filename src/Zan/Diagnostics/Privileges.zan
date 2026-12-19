@@ -70,7 +70,7 @@ public class Privileges {
         }
         return h;
     }
-    #else
+    #elif LINUX || MACOS || IOS
     [DllImport("crt", EntryPoint = "geteuid")]
     private static extern int GetEuid();
     #endif
@@ -95,8 +95,10 @@ public class Privileges {
             Privileges.WinCloseHandle(token);
         }
         return elevated;
-        #else
+        #elif LINUX || MACOS || IOS
         return Privileges.GetEuid() == 0;
+        #else
+        return false;
         #endif
     }
 
@@ -117,8 +119,10 @@ public class Privileges {
             NativeMemory.Free(size);
         }
         return name;
-        #else
+        #elif LINUX || MACOS || IOS
         return Interop.EnvVar("USER");
+        #else
+        return "";
         #endif
     }
 
@@ -154,8 +158,10 @@ public class Privileges {
             Privileges.WinCloseHandle(token);
         }
         return sid;
-        #else
+        #elif LINUX || MACOS || IOS
         return Convert.ToString(Privileges.GetEuid());
+        #else
+        return "";
         #endif
     }
 
@@ -213,13 +219,15 @@ public class Privileges {
     public static bool RunAs(string file, string args) {
         #if WINDOWS
         return Privileges.ShellElevated(file, args, false) >= 0;
-        #else
+        #elif MACOS || (LINUX && !ANDROID && !OHOS)
         string cmd = Privileges.ElevateCommand(file, args);
         if (cmd == "") { return false; }
         List<string> shArgs = new List<string>();
         shArgs.Add("-c");
         shArgs.Add(cmd);
         return Process.StartDetachedSafe("/bin/sh", shArgs) == 0;
+        #else
+        return false;
         #endif
     }
 
@@ -230,7 +238,7 @@ public class Privileges {
     public static int RunAsWait(string file, string args) {
         #if WINDOWS
         return Privileges.ShellElevated(file, args, true);
-        #else
+        #elif MACOS || (LINUX && !ANDROID && !OHOS)
         string cmd = Privileges.ElevateCommand(file, args);
         if (cmd == "") { return 0 - 1; }
         List<string> shArgs = new List<string>();
@@ -241,10 +249,12 @@ public class Privileges {
         // 自己的退出码无关，这里统一报 -1。
         if (r.exitCode == 126 || r.exitCode == 127) { return 0 - 1; }
         return r.exitCode;
+        #else
+        return 0 - 1;
         #endif
     }
 
-    #if !WINDOWS
+    #if MACOS || (LINUX && !ANDROID && !OHOS)
     // 拼提权命令：macOS 用 osascript（AppleScript 字符串
     // 已做 \\ 与 " 转义），Linux 已是 root 时直接执行、否则用 pkexec，
     // 本机没有可用提权工具时返回 ""。
@@ -295,6 +305,7 @@ public class Privileges {
     // 单引号引用：串内的 ' 拆成 '\\'' 以保持字面量（POSIX
     // shell 语义）。
     private static string ShellQuote(string s) {
+        if (s == null) { return "''"; }
         return "'" + s.Replace("'", "'\\''") + "'";
     }
     #endif
