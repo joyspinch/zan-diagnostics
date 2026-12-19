@@ -13,7 +13,7 @@ public class ServiceProcess {
     #if WINDOWS
     [DllImport("kernel32", EntryPoint = "GetLastError")]
     private static extern int WinLastError();
-    #elif !LINUX && !MACOS
+    #elif (!LINUX || ANDROID || OHOS) && !MACOS
     private static void ThrowNotSupported() {
         throw new PlatformNotSupportedException(
             "ServiceProcess management is only supported on Windows (sc.exe), Linux (systemctl), and macOS (launchctl).");
@@ -45,7 +45,7 @@ public class ServiceProcess {
         }
         if (cur != null) { list.Add(cur); }
         return list;
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.SystemctlList(list);
         #elif MACOS
         return ServiceProcess.LaunchctlList(list);
@@ -56,12 +56,13 @@ public class ServiceProcess {
     }
 
     private static bool IsSafeServiceName(string name) {
-        if (name == null || name.Length == 0) { return false; }
+        if (name == null || name.Length == 0 || name.Length > 256) { return false; }
         if ((name[0] & 255) == 45) { return false; } // 禁止 '-' 开头防选项注入
         for (int i = 0; i < name.Length; i = i + 1) {
             int c = name[i] & 255;
-            if (c <= 32 || c == 127) { return false; }
+            if (c <= 32 || c == 127 || c == 47 || c == 92) { return false; }
         }
+        if (name.IndexOf("..", 0) >= 0) { return false; }
         return true;
     }
 
@@ -98,7 +99,7 @@ public class ServiceProcess {
     public static bool Start(string name) {
         #if WINDOWS
         return ServiceProcess.ScOk("start", name);
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.Systemctl("start", name);
         #elif MACOS
         return ServiceProcess.Launchctl("start", name);
@@ -111,7 +112,7 @@ public class ServiceProcess {
     public static bool Stop(string name) {
         #if WINDOWS
         return ServiceProcess.ScOk("stop", name);
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.Systemctl("stop", name);
         #elif MACOS
         return ServiceProcess.Launchctl("stop", name);
@@ -133,7 +134,7 @@ public class ServiceProcess {
             waited = waited + 100;
         }
         return ServiceProcess.Start(name);
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.Systemctl("restart", name);
         #elif MACOS
         ServiceProcess.Stop(name);
@@ -156,7 +157,7 @@ public class ServiceProcess {
             waited = waited + 100;
         }
         return ServiceProcess.Start(name);
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.Systemctl("restart", name);
         #elif MACOS
         ServiceProcess.Stop(name);
@@ -172,7 +173,7 @@ public class ServiceProcess {
     public static bool Delete(string name) {
         #if WINDOWS
         return ServiceProcess.ScOk("delete", name);
-        #elif LINUX
+        #elif LINUX && !ANDROID && !OHOS
         return ServiceProcess.Systemctl("disable --now", name) ||
                ServiceProcess.Systemctl("stop", name);
         #elif MACOS
@@ -206,7 +207,7 @@ public class ServiceProcess {
 
     // sc 命令是否成功：以退出码 0 为主，同时兜底检查输出是否含 FAILED。
     private static bool ScOk(string verb, string name) {
-        if (name == null || name == "") { return false; }
+        if (!ServiceProcess.IsSafeServiceName(name)) { return false; }
         List<string> args = new List<string>();
         args.Add(verb);
         args.Add(name);
@@ -273,7 +274,7 @@ public class ServiceProcess {
         return v;
     }
 
-    #if LINUX
+    #if LINUX && !ANDROID && !OHOS
     // 解析 systemctl list-units 输出（格式：UNIT LOAD ACTIVE SUB DESCRIPTION）。
     // 严格按 ACTIVE 列判断（避免把 "inactive" 误判为 "active"），PID 由 SystemctlPid 补齐。
     private static List<ServiceInfo> SystemctlList(List<ServiceInfo> list) {
@@ -305,7 +306,7 @@ public class ServiceProcess {
             if (activeCol == "active" || activeCol == "reloading") { e.state = 4; }
             else if (activeCol == "activating") { e.state = 2; }
             else if (activeCol == "deactivating") { e.state = 3; }
-            e.processId = ServiceProcess.SystemctlPid(e.name);
+            e.processId = (e.state != 1) ? ServiceProcess.SystemctlPid(e.name) : 0;
             list.Add(e);
             i = i + 1;
         }

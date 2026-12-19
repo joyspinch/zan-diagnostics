@@ -299,13 +299,18 @@ public class ProcessList {
         // 回退到 comm 名称（内核线程、僵尸进程）。
         string cmd = "";
         try {
-            cmd = File.ReadAllText("/proc/" + Convert.ToString(pid) + "/cmdline");
+            string cmdPath = "/proc/" + Convert.ToString(pid) + "/cmdline";
+            if (File.GetSize64(cmdPath) > 65536L) { return ""; }
+            cmd = File.ReadAllText(cmdPath);
         } catch (Exception _ex) {
             // 进程已退出或内核线程无 cmdline，返回空串由上层回退到 comm
             return "";
         }
-        if (cmd == "") { return ""; }
-        int nul = cmd.IndexOf("\0", 0);
+        if (cmd == null || cmd.Length == 0) { return ""; }
+        int nul = -1;
+        for (int i = 0; i < cmd.Length; i = i + 1) {
+            if ((cmd[i] & 255) == 0) { nul = i; break; }
+        }
         if (nul < 0) { return cmd; }
         return cmd.Substring(0, nul);
     }
