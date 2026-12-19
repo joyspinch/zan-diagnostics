@@ -60,10 +60,10 @@ public class ProcessHost {
     }
 
     public static bool MultiProcessSupported() {
-        #if WINDOWS
-        return false;
-        #else
+        #if MACOS || (LINUX && !ANDROID && !OHOS)
         return true;
+        #else
+        return false;
         #endif
     }
 
@@ -76,8 +76,8 @@ public class ProcessHost {
         string safeLogDir = logDir == null ? "" : logDir;
         string exe = ProcessHost.SelfExe();
         if (exe == "") { return false; }
-        #if LINUX || MACOS
-        #if LINUX
+        #if (LINUX && !ANDROID && !OHOS) || MACOS
+        #if LINUX && !ANDROID && !OHOS
         string cmd = "setsid";
         #else
         string cmd = "nohup";
