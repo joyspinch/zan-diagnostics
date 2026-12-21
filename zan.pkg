@@ -3,7 +3,7 @@ namespace_root = "Zan.Diagnostics"
 version = "1.0.0"
 description = "Process control, Windows service integration and server observability for Zan: spawn/control/list child processes, SCM service snapshots, privilege checks, structured logging, and request/SQL/slow-path metrics — no native dependencies"
 author = "Zan Team"
-license = "MIT"
+license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Native", "Process"]
 
 [dependencies]
