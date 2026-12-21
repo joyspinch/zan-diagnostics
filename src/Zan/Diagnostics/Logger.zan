@@ -83,12 +83,10 @@ public class Logger {
         if (this.hub == null) { return; }
         LogEvent e = new LogEvent(level, this.category, msg);
         if (fields != null) {
-            List<string> keys = fields.Keys;
-            int n = keys.Count;
-            for (int i = 0; i < n; i = i + 1) {
+            foreach (string fk in fields) {
                 string v = "";
-                if (!fields.TryGetValue(keys[i], out v)) { continue; }
-                e.fields.Add(keys[i], v);
+                if (!fields.TryGetValue(fk, out v)) { continue; }
+                e.fields.Add(fk, v);
             }
         }
         this.hub.WriteEvent(e);

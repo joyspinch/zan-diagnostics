@@ -161,10 +161,7 @@ public class LogFormatter {
             }
         }
         if (e.fields != null && e.fields.Count > 0) {
-            List<string> keys = e.fields.Keys;
-            int n = keys.Count;
-            for (int i = 0; i < n; i = i + 1) {
-                string k = keys[i];
+            foreach (string k in e.fields) {
                 if (k == null) { continue; }
                 string v = "";
                 if (!e.fields.TryGetValue(k, out v)) { continue; }
@@ -216,18 +213,14 @@ public class LogFormatter {
             }
             o.Set("scopes", arr);
         }
-        if (e.fields != null) {
-            List<string> keys = e.fields.Keys;
-            int n = keys.Count;
-            if (n > 0) {
-                JsonValue fo = JsonValue.NewObject();
-                for (int i = 0; i < n; i = i + 1) {
-                    string v = "";
-                    if (!e.fields.TryGetValue(keys[i], out v)) { continue; }
-                    fo.Set(keys[i], JsonValue.NewStr(v != null ? v : ""));
-                }
-                o.Set("fields", fo);
+        if (e.fields != null && e.fields.Count > 0) {
+            JsonValue fo = JsonValue.NewObject();
+            foreach (string fk in e.fields) {
+                string v = "";
+                if (!e.fields.TryGetValue(fk, out v)) { continue; }
+                fo.Set(fk, JsonValue.NewStr(v != null ? v : ""));
             }
+            o.Set("fields", fo);
         }
         return o.ToJson() + "\n";
     }
