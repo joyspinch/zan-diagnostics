@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Text;
 using System.Collections.Generic;
-using Zan.Json;
 
 using System.Diagnostics;
 namespace Zan.Diagnostics;
@@ -104,11 +103,9 @@ public class Log {
         }
     }
 
-    // JSON 转义（返回不含首尾引号的转义正文）。
+    // JSON 转义（直通标准库 SIMD 向量化转义，零临时 DOM 分配）。
     public static string EscapeJson(string str) {
-        if (str == null) { return ""; }
-        string j = JsonValue.NewStr(str).ToJson();
-        return j.Length >= 2 ? j.Substring(1, j.Length - 2) : j;
+        return str == null ? "" : Encoding.JsonEscape(str);
     }
 
     public static string RollBySize(string path) { return LogPaths.RollBySize(path); }
