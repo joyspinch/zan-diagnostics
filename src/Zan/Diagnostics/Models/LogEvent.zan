@@ -44,12 +44,10 @@ public class LogEvent {
         this.traceId = src.traceId;
         this.spanId = src.spanId;
         this.fields = new Dictionary<string, string>();
-        List<string> keys = src.fields.Keys;
-        int n = keys.Count;
-        for (int i = 0; i < n; i = i + 1) {
+        foreach (string k in src.fields) {
             string v = "";
-            if (src.fields.TryGetValue(keys[i], out v)) {
-                this.fields.Add(keys[i], v);
+            if (src.fields.TryGetValue(k, out v)) {
+                this.fields.Add(k, v);
             }
         }
         this.scopes = new List<string>();
@@ -63,7 +61,6 @@ public class LogEvent {
     public LogEvent WithField(string key, string value) {
         LogEvent e = new LogEvent(this);
         if (key == null || key.Length == 0) { return e; }
-        string v = "";
         if (e.fields.ContainsKey(key)) {
             e.fields.Remove(key);
         }
@@ -103,7 +100,12 @@ public class LogEvent {
     public int FieldCount() { return this.fields.Count; }
     public int ScopeCount() { return this.scopes.Count; }
 
-    // 字段名列表（副本语义由 Dictionary.Keys 自身保证，
-    // 调用方若要排序请自行复制后再排）。
-    public List<string> FieldKeys() { return this.fields.Keys; }
+    // 字段名列表副本（调用方排序不影响原事件）。
+    public List<string> FieldKeys() {
+        List<string> names = new List<string>(this.fields.Count);
+        foreach (string k in this.fields) {
+            names.Add(k);
+        }
+        return names;
+    }
 }
