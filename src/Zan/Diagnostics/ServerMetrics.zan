@@ -56,7 +56,7 @@ public class ServerMetrics {
     AtomicInt streamFrames;
     AtomicInt streamBytes;
 
-    ErrorSink errSink;
+    ErrorSink? errSink;
 
     // 私有构造：唯一入口是 Global()。各计数、分片桶、环形缓冲与每秒序列在此初始化。
     ServerMetrics() {
@@ -279,10 +279,11 @@ public class ServerMetrics {
         if (this.errLogPath.Length == 0 || line == null || line.Length == 0) { return; }
         string path = Log.Expand(this.errLogPath, DateTime.Now());
         Log.EnsureDirFor(path);
-        FileStream fs = null;
+        FileStream? fs = null;
         try {
-            fs = FileStream.Append(path);
-            fs.WriteFrom((nint)line, line.Length);
+            FileStream opened = FileStream.Append(path);
+            fs = opened;
+            opened.WriteFrom((nint)line, line.Length);
         } catch (Exception _ex) {
             // best-effort: ignore non-fatal log/telemetry write failure
         } finally {
@@ -296,7 +297,7 @@ public class ServerMetrics {
         string safeDetail = detail != null ? detail : "";
         string line = "[" + DateTime.FromUnixSeconds(ts).ToString() + "] "
             + safeOrigin + " | " + safeDetail + "\n";
-        ErrorSink sink = null;
+        ErrorSink? sink = null;
         bool dbg = false;
         string logPath = "";
         lock (this.errLock) {
@@ -320,7 +321,7 @@ public class ServerMetrics {
         }
     }
 
-    public ServerMetrics OnError(ErrorSink fn) {
+    public ServerMetrics OnError(ErrorSink? fn) {
         lock (this.errLock) { this.errSink = fn; }
         return this;
     }
@@ -652,11 +653,13 @@ public class ServerMetrics {
             lock (shard) {
                 for (int k = 0; k < shard.sqlAgg.Count; k = k + 1) {
                     SqlAgg src = shard.sqlAgg[k];
-                    SqlAgg dst = null;
-                    if (!merged.TryGetValue(src.sql, out dst)) {
+                    SqlAgg dst;
+                    if (!merged.ContainsKey(src.sql)) {
                         dst = new SqlAgg(src.sql);
                         merged.Add(src.sql, dst);
                         pool.Add(dst);
+                    } else {
+                        dst = merged[src.sql];
                     }
                     dst.count = dst.count + src.count;
                     dst.totalUs = dst.totalUs + src.totalUs;
@@ -691,11 +694,13 @@ public class ServerMetrics {
             lock (shard) {
                 for (int k = 0; k < shard.reqAgg.Count; k = k + 1) {
                     ReqAgg src = shard.reqAgg[k];
-                    ReqAgg dst = null;
-                    if (!merged.TryGetValue(src.req, out dst)) {
+                    ReqAgg dst;
+                    if (!merged.ContainsKey(src.req)) {
                         dst = new ReqAgg(src.method, src.path);
                         merged.Add(src.req, dst);
                         pool.Add(dst);
+                    } else {
+                        dst = merged[src.req];
                     }
                     dst.count = dst.count + src.count;
                     dst.totalUs = dst.totalUs + src.totalUs;

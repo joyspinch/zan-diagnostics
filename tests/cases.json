@@ -5,6 +5,11 @@
     "plain": true,
     "src": "tests/conformance/array_local_free.zan"
   },
+  "crash_guard_diagnostic_bundle": {
+    "arc": true,
+    "out": "tests/conformance/crash_guard_diagnostic_bundle.out",
+    "src": "tests/conformance/crash_guard_diagnostic_bundle.zan"
+  },
   "diag_metrics_series": {
     "arc": true,
     "out": "tests/conformance/diag_metrics_series.out",

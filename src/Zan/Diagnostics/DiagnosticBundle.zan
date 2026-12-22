@@ -1,0 +1,629 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Zan.IO.Compression;
+using Zan.Json;
+
+namespace Zan.Diagnostics;
+
+// 商业桌面端配置/日志/崩溃报告敏感字段脱敏器与一键诊断包（ZIP / JSON）离线导出器。
+public static class DiagnosticBundle {
+    public const int MaxLogTailBytes = 65536;
+    public const int MaxConfigBytes = 262144;
+
+    static bool IsTokenChar(int c) {
+        if (c >= 48 && c <= 57) { return true; }
+        if (c >= 65 && c <= 90) { return true; }
+        if (c >= 97 && c <= 122) { return true; }
+        return c == 95 || c == 45 || c == 46 || c == 43 || c == 47 || c == 61 || c == 58;
+    }
+
+    static bool IsPathSegChar(int c) {
+        if (c <= 32 || c == 47 || c == 92 || c == 34 || c == 39 || c == 44 || c == 59 || c == 41 || c == 93 || c == 125 || c == 58) {
+            return false;
+        }
+        return true;
+    }
+
+    static bool IsEmailChar(int c) {
+        if (c >= 48 && c <= 57) { return true; }
+        if (c >= 65 && c <= 90) { return true; }
+        if (c >= 97 && c <= 122) { return true; }
+        return c == 46 || c == 95 || c == 45 || c == 43;
+    }
+
+    static string RedactPrefixSegment(string text, string prefix, string replacement) {
+        if (text.Length == 0) { return ""; }
+        string lo = text.ToLower();
+        string pLo = prefix.ToLower();
+        int idx = lo.IndexOf(pLo);
+        if (idx < 0) { return text; }
+        StringBuilder sb = new StringBuilder();
+        int pos = 0;
+        while (idx >= 0) {
+            if (idx > pos) { sb.Append(text.Substring(pos, idx - pos)); }
+            sb.Append(replacement);
+            int cur = idx + prefix.Length;
+            while (cur < text.Length && DiagnosticBundle.IsPathSegChar(text[cur] & 255)) {
+                cur = cur + 1;
+            }
+            pos = cur;
+            if (pos >= text.Length) { break; }
+            int nextRel = lo.IndexOf(pLo, pos);
+            idx = nextRel >= 0 ? nextRel : (0 - 1);
+        }
+        if (pos < text.Length) { sb.Append(text.Substring(pos, text.Length - pos)); }
+        return sb.ToString();
+    }
+
+    static string RedactSecretMarker(string text, string marker, string replacement) {
+        if (text.Length == 0) { return ""; }
+        string lo = text.ToLower();
+        string mLo = marker.ToLower();
+        int idx = lo.IndexOf(mLo);
+        if (idx < 0) { return text; }
+        StringBuilder sb = new StringBuilder();
+        int pos = 0;
+        while (idx >= 0) {
+            if (idx > pos) { sb.Append(text.Substring(pos, idx - pos)); }
+            sb.Append(replacement);
+            int cur = idx + marker.Length;
+            while (cur < text.Length && ((text[cur] & 255) == 32 || (text[cur] & 255) == 34 || (text[cur] & 255) == 39)) {
+                cur = cur + 1;
+            }
+            while (cur < text.Length && DiagnosticBundle.IsTokenChar(text[cur] & 255)) {
+                cur = cur + 1;
+            }
+            pos = cur;
+            if (pos >= text.Length) { break; }
+            int nextRel = lo.IndexOf(mLo, pos);
+            idx = nextRel >= 0 ? nextRel : (0 - 1);
+        }
+        if (pos < text.Length) { sb.Append(text.Substring(pos, text.Length - pos)); }
+        return sb.ToString();
+    }
+
+    static string RedactEmails(string text) {
+        if (text.IndexOf("@") < 0) { return text; }
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        int n = text.Length;
+        while (i < n) {
+            if ((text[i] & 255) == 64) {
+                string curOut = sb.ToString();
+                int left = curOut.Length;
+                while (left > 0 && DiagnosticBundle.IsEmailChar(curOut[left - 1] & 255)) {
+                    left = left - 1;
+                }
+                int right = i + 1;
+                bool hasDot = false;
+                while (right < n && DiagnosticBundle.IsEmailChar(text[right] & 255)) {
+                    if ((text[right] & 255) == 46) { hasDot = true; }
+                    right = right + 1;
+                }
+                if (left < curOut.Length && right > i + 2 && hasDot) {
+                    string keep = curOut.Substring(0, left);
+                    sb = new StringBuilder();
+                    sb.Append(keep);
+                    sb.Append("<redacted-email>");
+                    i = right;
+                    continue;
+                }
+            }
+            sb.Append(text.Substring(i, 1));
+            i = i + 1;
+        }
+        return sb.ToString();
+    }
+
+    // 对自由文本（异常消息、日志行、堆栈上下文、路径）执行全量 PII 与凭据脱敏。
+    public static string RedactText(string? text) {
+        if (text == null || text.Length == 0) { return ""; }
+        string s = text;
+        s = DiagnosticBundle.RedactPrefixSegment(s, "/Users/", "/Users/<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "/home/", "/home/<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "C:\\Users\\", "C:\\Users\\<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "C:/Users/", "C:/Users/<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "Bearer ", "Bearer <redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "Basic ", "Basic <redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "Authorization:", "Authorization: <redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "Cookie:", "Cookie: <redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "Set-Cookie:", "Set-Cookie: <redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "access_token=", "access_token=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "refresh_token=", "refresh_token=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "sycmToken=", "sycmToken=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "token=", "token=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "api_key=", "api_key=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "apikey=", "apikey=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "client_secret=", "client_secret=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "secret=", "secret=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "password=", "password=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "passwd=", "passwd=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "pass=", "pass=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "cookie=", "cookie=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "session=", "session=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "ticket=", "ticket=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "signature=", "signature=<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "sk-", "sk-<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "ghp_", "ghp_<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "gho_", "gho_<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "github_pat_", "github_pat_<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "glpat-", "glpat-<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "xoxb-", "xoxb-<redacted>");
+        s = DiagnosticBundle.RedactSecretMarker(s, "AKIA", "AKIA<redacted>");
+        s = DiagnosticBundle.RedactEmails(s);
+        return s;
+    }
+
+    static string NormalizeKeyName(string key) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < key.Length; i = i + 1) {
+            int c = key[i] & 255;
+            if (c == 95 || c == 45 || c == 46 || c == 32) { continue; }
+            if (c >= 65 && c <= 90) { c = c + 32; }
+            sb.Append(Convert.ToChar(c));
+        }
+        return sb.ToString();
+    }
+
+    // 判定配置键名（JSON / INI / .env / YAML）是否属于敏感凭据字段。
+    public static bool IsSensitiveKey(string? key) {
+        if (key == null || key.Length == 0) { return false; }
+        string norm = DiagnosticBundle.NormalizeKeyName(key);
+        if (norm.Length == 0) { return false; }
+        if (norm.IndexOf("password") >= 0 || norm.IndexOf("passwd") >= 0 || norm == "pass" || norm == "pwd" || norm.EndsWith("pass")) {
+            return true;
+        }
+        if (norm.IndexOf("secret") >= 0 || norm.IndexOf("token") >= 0 || norm.IndexOf("cookie") >= 0) {
+            return true;
+        }
+        if (norm.IndexOf("apikey") >= 0 || norm.IndexOf("privatekey") >= 0 || norm.IndexOf("masterkey") >= 0
+            || norm.IndexOf("vaultkey") >= 0 || norm.IndexOf("relaykey") >= 0 || norm.IndexOf("aeskey") >= 0
+            || norm.IndexOf("secretkey") >= 0 || norm.IndexOf("accesskey") >= 0) {
+            return true;
+        }
+        if (norm.IndexOf("credential") >= 0 || norm == "authorization" || norm == "auth" || norm == "jwt"
+            || norm == "ticket" || norm == "signature" || norm.IndexOf("connectionstring") >= 0
+            || norm == "dsn" || norm.IndexOf("webhook") >= 0) {
+            return true;
+        }
+        return false;
+    }
+
+    // 递归脱敏 JsonValue 树：命中敏感键直接替换为 "<redacted>"，普通字符串叶节点同步过 RedactText。
+    public static JsonValue RedactJsonValue(JsonValue? node, int depth = 0) {
+        if (node == null || node.IsNull()) { return JsonValue.NewNull(); }
+        if (depth > 32) { return JsonValue.NewStr("<redacted-depth>"); }
+        if (node.IsBool()) { return JsonValue.NewBool(node.boolVal); }
+        if (node.IsNumber()) { return node.Clone(); }
+        if (node.IsString()) {
+            string sv = node.strVal != null ? node.strVal : "";
+            string trimmed = sv.Trim();
+            if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]"))) {
+                try {
+                    JsonValue nested = JsonValue.Parse(trimmed);
+                    return JsonValue.NewStr(DiagnosticBundle.RedactJsonValue(nested, depth + 1).ToJson());
+                } catch (Exception) { }
+            }
+            return JsonValue.NewStr(DiagnosticBundle.RedactText(sv));
+        }
+        if (node.IsArray()) {
+            JsonValue arr = JsonValue.NewArray();
+            List<JsonValue> srcItems = node.items;
+            for (int i = 0; i < srcItems.Count; i = i + 1) {
+                arr.Append(DiagnosticBundle.RedactJsonValue(srcItems[i], depth + 1));
+            }
+            return arr;
+        }
+        if (node.IsObject()) {
+            JsonValue obj = JsonValue.NewObject();
+            List<string> ks = node.keys;
+            List<JsonValue> vs = node.vals;
+            int n = ks.Count < vs.Count ? ks.Count : vs.Count;
+            for (int i = 0; i < n; i = i + 1) {
+                string k = ks[i];
+                if (DiagnosticBundle.IsSensitiveKey(k)) {
+                    obj.Set(k, JsonValue.NewStr("<redacted>"));
+                } else {
+                    obj.Set(k, DiagnosticBundle.RedactJsonValue(vs[i], depth + 1));
+                }
+            }
+            return obj;
+        }
+        return JsonValue.NewNull();
+    }
+
+    static string RedactLineConfig(string content) {
+        List<string> lines = content.Split("\n");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.Count; i = i + 1) {
+            string rawLine = lines[i];
+            if (rawLine.EndsWith("\r")) {
+                rawLine = rawLine.Substring(0, rawLine.Length - 1);
+            }
+            string trimmed = rawLine.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith("#") || trimmed.StartsWith(";") || (trimmed.StartsWith("[") && trimmed.EndsWith("]"))) {
+                sb.Append(DiagnosticBundle.RedactText(rawLine));
+            } else {
+                int eq = rawLine.IndexOf("=");
+                int colon = rawLine.IndexOf(":");
+                int sep = eq;
+                if (sep < 0 || (colon > 0 && colon < sep)) { sep = colon; }
+                if (sep > 0) {
+                    string k = rawLine.Substring(0, sep).Trim();
+                    string sepCh = rawLine.Substring(sep, 1);
+                    string v = rawLine.Substring(sep + 1, rawLine.Length - sep - 1).Trim();
+                    string cleanKey = k.Replace("\"", "").Replace("'", "");
+                    if (DiagnosticBundle.IsSensitiveKey(cleanKey)) {
+                        sb.Append(k).Append(sepCh).Append("<redacted>");
+                    } else if ((v.StartsWith("{") && v.EndsWith("}")) || (v.StartsWith("[") && v.EndsWith("]"))) {
+                        try {
+                            JsonValue nested = JsonValue.Parse(v);
+                            sb.Append(DiagnosticBundle.RedactText(k)).Append(sepCh).Append(DiagnosticBundle.RedactJsonValue(nested, 0).ToJson());
+                        } catch (Exception) {
+                            sb.Append(DiagnosticBundle.RedactText(rawLine));
+                        }
+                    } else {
+                        sb.Append(DiagnosticBundle.RedactText(rawLine));
+                    }
+                } else {
+                    sb.Append(DiagnosticBundle.RedactText(rawLine));
+                }
+            }
+            if (i + 1 < lines.Count) { sb.Append("\n"); }
+        }
+        return sb.ToString();
+    }
+
+    // 对配置文件全文执行结构化脱敏（支持 JSON 树与 INI/.env/YAML/TOML 键值）。
+    public static string RedactConfigText(string? fileName, string? content) {
+        if (content == null || content.Length == 0) { return ""; }
+        string fn = fileName != null ? fileName.ToLower() : "";
+        string trimmed = content.Trim();
+        if (fn.EndsWith(".json") || (trimmed.StartsWith("{") && trimmed.EndsWith("}")) || (trimmed.StartsWith("[") && trimmed.EndsWith("]"))) {
+            try {
+                JsonValue parsed = JsonValue.Parse(trimmed);
+                return DiagnosticBundle.RedactJsonValue(parsed, 0).ToJson();
+            } catch (Exception) {
+                return DiagnosticBundle.RedactLineConfig(content);
+            }
+        }
+        return DiagnosticBundle.RedactLineConfig(content);
+    }
+
+    // 严禁把数据库、私钥、证书、钥匙串保险箱或主密钥文件打入诊断包。
+    public static bool IsBlockedSecretFile(string? path) {
+        if (path == null || path.Length == 0) { return true; }
+        string lo = path.Replace("\\", "/").ToLower();
+        if (lo.IndexOf("/kc_vault/") >= 0 || lo.IndexOf("/.kc_vault/") >= 0 || lo.EndsWith("/vault.bin")
+            || lo.EndsWith("/vault.key") || lo.EndsWith("/.vault.key") || lo.EndsWith("account_session.dat")) {
+            return true;
+        }
+        if (lo.EndsWith(".db") || lo.EndsWith(".sqlite") || lo.EndsWith(".sqlite3") || lo.EndsWith(".wal") || lo.EndsWith(".shm")) {
+            return true;
+        }
+        if (lo.EndsWith(".key") || lo.EndsWith(".pem") || lo.EndsWith(".pfx") || lo.EndsWith(".p12") || lo.EndsWith(".der") || lo.EndsWith(".kdbx")) {
+            return true;
+        }
+        return false;
+    }
+
+    static bool HasNullOrUnc(string path) {
+        for (int i = 0; i < path.Length; i = i + 1) {
+            if ((path[i] & 255) == 0) { return true; }
+        }
+        if (path.StartsWith("\\\\") || path.StartsWith("//")) { return true; }
+        return false;
+    }
+
+    public static bool IsSafeOutputPath(string? outPath, out string err) {
+        err = "";
+        if (outPath == null || outPath.Trim().Length == 0) {
+            err = "诊断包输出路径为空";
+            return false;
+        }
+        if (DiagnosticBundle.HasNullOrUnc(outPath)) {
+            err = "拒绝 UNC 网络路径或非法路径";
+            return false;
+        }
+        string lo = outPath.ToLower();
+        if (!lo.EndsWith(".zip") && !lo.EndsWith(".json")) {
+            err = "诊断包仅支持 .zip 或 .json 扩展名";
+            return false;
+        }
+        if (File.IsReparsePoint(outPath)) {
+            err = "拒绝写入符号链接或重解析点目标";
+            return false;
+        }
+        string? parent = Path.GetDirectoryName(outPath);
+        if (parent != null && parent.Length > 0) {
+            if (File.IsReparsePoint(parent)) {
+                err = "拒绝写入符号链接或重解析点目录";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static string ReadTailSanitized(string path, int maxBytes) {
+        if (!File.Exists(path) || File.IsReparsePoint(path) || DiagnosticBundle.IsBlockedSecretFile(path)) {
+            return "";
+        }
+        try {
+            long sz = File.GetSize64(path);
+            if (sz <= 0L) { return ""; }
+            string raw = "";
+            if (sz <= (long)maxBytes) {
+                raw = File.ReadAllText(path);
+            } else {
+                int off = (int)(sz - (long)maxBytes);
+                byte[] tail = File.ReadBytes(path, off, maxBytes);
+                raw = tail.ToStr(0, tail.Length);
+            }
+            return DiagnosticBundle.RedactText(raw);
+        } catch (Exception) {
+            return "";
+        }
+    }
+
+    static string SafeEntryFileName(string path, int idx) {
+        string? fn = Path.GetFileName(path);
+        string baseName = (fn != null && fn.Length > 0) ? fn : ("file_" + Convert.ToString(idx));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < baseName.Length; i = i + 1) {
+            int c = baseName[i] & 255;
+            if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45) {
+                sb.Append(Convert.ToChar(c));
+            } else {
+                sb.Append("_");
+            }
+        }
+        return Convert.ToString(idx) + "_" + sb.ToString();
+    }
+
+    static JsonValue BuildManifest(List<string> crashFiles, List<string> configNames, List<string> logNames) {
+        JsonValue mf = JsonValue.NewObject();
+        mf.PutInt("schemaVersion", 1L);
+        mf.PutInt("exportedAtUnix", DateTime.GetCurrentUnixMilliseconds() / 1000L);
+        mf.PutStr("appName", CrashGuard.AppName());
+        mf.PutStr("appVersion", CrashGuard.AppVersion());
+        mf.PutStr("os", CrashGuard.OsName());
+        mf.PutStr("arch", CrashGuard.ArchName());
+        mf.PutBool("is64BitProcess", Environment.Is64BitProcess);
+        mf.PutInt("processorCount", (long)Environment.ProcessorCount);
+        mf.PutInt("pid", (long)Environment.ProcessId);
+        mf.PutInt("consecutiveCrashes", (long)CrashGuard.ConsecutiveCrashes());
+        mf.PutBool("safeMode", CrashGuard.IsSafeMode());
+        mf.PutInt("crashReportCount", (long)crashFiles.Count);
+
+        JsonValue bArr = JsonValue.NewArray();
+        List<string> crumbs = CrashGuard.GetBreadcrumbsSnapshot();
+        for (int i = 0; i < crumbs.Count; i = i + 1) {
+            bArr.Append(JsonValue.NewStr(DiagnosticBundle.RedactText(crumbs[i])));
+        }
+        mf.Put("breadcrumbs", bArr);
+
+        JsonValue crArr = JsonValue.NewArray();
+        for (int i = 0; i < crashFiles.Count; i = i + 1) {
+            crArr.Append(JsonValue.NewStr(crashFiles[i]));
+        }
+        mf.Put("includedCrashes", crArr);
+
+        JsonValue cArr = JsonValue.NewArray();
+        for (int i = 0; i < configNames.Count; i = i + 1) {
+            cArr.Append(JsonValue.NewStr(configNames[i]));
+        }
+        mf.Put("includedConfigs", cArr);
+
+        JsonValue lArr = JsonValue.NewArray();
+        for (int i = 0; i < logNames.Count; i = i + 1) {
+            lArr.Append(JsonValue.NewStr(logNames[i]));
+        }
+        mf.Put("includedLogs", lArr);
+        return mf;
+    }
+
+    static void CollectBundlePayloads(
+        out JsonValue manifest,
+        out List<string> crashNames,
+        out List<string> crashBodies,
+        out List<string> configNames,
+        out List<string> configBodies,
+        out List<string> logNames,
+        out List<string> logBodies) {
+        crashNames = new List<string>();
+        crashBodies = new List<string>();
+        configNames = new List<string>();
+        configBodies = new List<string>();
+        logNames = new List<string>();
+        logBodies = new List<string>();
+
+        string cDir = CrashGuard.CrashDirectory();
+        if (cDir.Length > 0 && Directory.Exists(cDir) && !File.IsReparsePoint(cDir)) {
+            try {
+                List<string> files = Directory.GetFileNames(cDir);
+                files.Sort();
+                for (int i = 0; i < files.Count; i = i + 1) {
+                    string fn = files[i];
+                    if (fn.StartsWith("crash_") && fn.EndsWith(".json")) {
+                        string fp = Path.Combine(cDir, fn);
+                        if (File.Exists(fp) && !File.IsReparsePoint(fp)) {
+                            string raw = File.ReadAllText(fp);
+                            crashNames.Add(fn);
+                            crashBodies.Add(DiagnosticBundle.RedactConfigText(fn, raw));
+                        }
+                    }
+                }
+            } catch (Exception) { }
+        }
+
+        List<string> regConfigs = CrashGuard.GetRegisteredConfigsSnapshot();
+        for (int i = 0; i < regConfigs.Count; i = i + 1) {
+            string cp = regConfigs[i];
+            if (!File.Exists(cp) || File.IsReparsePoint(cp) || DiagnosticBundle.IsBlockedSecretFile(cp)) {
+                continue;
+            }
+            try {
+                long sz = File.GetSize64(cp);
+                if (sz < 0L || sz > (long)DiagnosticBundle.MaxConfigBytes) { continue; }
+                string raw = File.ReadAllText(cp);
+                string entryName = DiagnosticBundle.SafeEntryFileName(cp, configNames.Count);
+                configNames.Add(entryName);
+                configBodies.Add(DiagnosticBundle.RedactConfigText(entryName, raw));
+            } catch (Exception) { }
+        }
+
+        List<string> regLogs = CrashGuard.GetRegisteredLogsSnapshot();
+        if (Log.IsEnabled()) {
+            string curLog = Log.CurrentPath();
+            if (curLog.Length > 0) { regLogs.Add(curLog); }
+        }
+        for (int i = 0; i < regLogs.Count; i = i + 1) {
+            string lp = regLogs[i];
+            string tail = DiagnosticBundle.ReadTailSanitized(lp, DiagnosticBundle.MaxLogTailBytes);
+            if (tail.Length == 0) { continue; }
+            string entryName = DiagnosticBundle.SafeEntryFileName(lp, logNames.Count);
+            logNames.Add(entryName);
+            logBodies.Add(tail);
+        }
+
+        manifest = DiagnosticBundle.BuildManifest(crashNames, configNames, logNames);
+    }
+
+    // 导出一键脱敏 ZIP 诊断包（含 manifest.json、crashes/*.json、config/*、logs/*）。
+    public static bool ExportZip(string outZipPath, out string err) {
+        if (!DiagnosticBundle.IsSafeOutputPath(outZipPath, out err)) {
+            return false;
+        }
+        string? parent = Path.GetDirectoryName(outZipPath);
+        if (parent != null && parent.Length > 0 && !Directory.Exists(parent)) {
+            try {
+                Directory.CreateDirectoryRecursive(parent);
+            } catch (Exception) {
+                err = "无法创建诊断包输出目录";
+                return false;
+            }
+        }
+
+        JsonValue manifest = JsonValue.NewNull();
+        List<string> crashNames = new List<string>();
+        List<string> crashBodies = new List<string>();
+        List<string> configNames = new List<string>();
+        List<string> configBodies = new List<string>();
+        List<string> logNames = new List<string>();
+        List<string> logBodies = new List<string>();
+        DiagnosticBundle.CollectBundlePayloads(
+            out manifest, out crashNames, out crashBodies, out configNames, out configBodies, out logNames, out logBodies);
+
+        string tmpPath = outZipPath + ".tmp";
+        ZipWriter? zw = null;
+        try {
+            if (File.Exists(tmpPath)) { File.Delete(tmpPath); }
+            ZipWriter opened = ZipWriter.Open(tmpPath);
+            zw = opened;
+            byte[] mfBytes = Encoding.GetBytes(manifest.ToJson() + "\n");
+            opened.AddEntry("manifest.json", mfBytes, 6);
+
+            for (int i = 0; i < crashNames.Count; i = i + 1) {
+                byte[] cb = Encoding.GetBytes(crashBodies[i] + "\n");
+                opened.AddEntry("crashes/" + crashNames[i], cb, 6);
+            }
+            for (int i = 0; i < configNames.Count; i = i + 1) {
+                byte[] cfgb = Encoding.GetBytes(configBodies[i] + "\n");
+                opened.AddEntry("config/" + configNames[i], cfgb, 6);
+            }
+            for (int i = 0; i < logNames.Count; i = i + 1) {
+                byte[] lb = Encoding.GetBytes(logBodies[i]);
+                opened.AddEntry("logs/" + logNames[i], lb, 6);
+            }
+            opened.Close();
+            zw = null;
+            File.Move(tmpPath, outZipPath, true);
+            return true;
+        } catch (Exception) {
+            if (zw != null) {
+                try { zw.Abort(); } catch (Exception) { }
+            } else if (File.Exists(tmpPath)) {
+                try { File.Delete(tmpPath); } catch (Exception) { }
+            }
+            err = "导出 ZIP 脱敏诊断包失败";
+            return false;
+        }
+    }
+
+    // 导出单文件 UTF-8 JSON 脱敏诊断包。
+    public static bool ExportJson(string outJsonPath, out string err) {
+        if (!DiagnosticBundle.IsSafeOutputPath(outJsonPath, out err)) {
+            return false;
+        }
+        string? parent = Path.GetDirectoryName(outJsonPath);
+        if (parent != null && parent.Length > 0 && !Directory.Exists(parent)) {
+            try {
+                Directory.CreateDirectoryRecursive(parent);
+            } catch (Exception) {
+                err = "无法创建诊断包输出目录";
+                return false;
+            }
+        }
+
+        JsonValue manifest = JsonValue.NewNull();
+        List<string> crashNames = new List<string>();
+        List<string> crashBodies = new List<string>();
+        List<string> configNames = new List<string>();
+        List<string> configBodies = new List<string>();
+        List<string> logNames = new List<string>();
+        List<string> logBodies = new List<string>();
+        DiagnosticBundle.CollectBundlePayloads(
+            out manifest, out crashNames, out crashBodies, out configNames, out configBodies, out logNames, out logBodies);
+
+        JsonValue root = JsonValue.NewObject();
+        root.Put("manifest", manifest);
+
+        JsonValue crashesObj = JsonValue.NewObject();
+        for (int i = 0; i < crashNames.Count; i = i + 1) {
+            try {
+                crashesObj.Set(crashNames[i], JsonValue.Parse(crashBodies[i]));
+            } catch (Exception) {
+                crashesObj.Set(crashNames[i], JsonValue.NewStr(crashBodies[i]));
+            }
+        }
+        root.Put("crashes", crashesObj);
+
+        JsonValue configsObj = JsonValue.NewObject();
+        for (int i = 0; i < configNames.Count; i = i + 1) {
+            configsObj.Set(configNames[i], JsonValue.NewStr(configBodies[i]));
+        }
+        root.Put("configs", configsObj);
+
+        JsonValue logsObj = JsonValue.NewObject();
+        for (int i = 0; i < logNames.Count; i = i + 1) {
+            logsObj.Set(logNames[i], JsonValue.NewStr(logBodies[i]));
+        }
+        root.Put("logs", logsObj);
+
+        string tmpPath = outJsonPath + ".tmp";
+        try {
+            File.WriteAllText(tmpPath, root.ToJson() + "\n");
+            File.Move(tmpPath, outJsonPath, true);
+            return true;
+        } catch (Exception) {
+            if (File.Exists(tmpPath)) {
+                try { File.Delete(tmpPath); } catch (Exception) { }
+            }
+            err = "导出 JSON 脱敏诊断包失败";
+            return false;
+        }
+    }
+
+    // 按输出路径扩展名（.zip 或 .json）自动派发脱敏诊断包导出。
+    public static bool Export(string outPath, out string err) {
+        if (!DiagnosticBundle.IsSafeOutputPath(outPath, out err)) {
+            return false;
+        }
+        if (outPath.ToLower().EndsWith(".zip")) {
+            return DiagnosticBundle.ExportZip(outPath, out err);
+        }
+        return DiagnosticBundle.ExportJson(outPath, out err);
+    }
+}

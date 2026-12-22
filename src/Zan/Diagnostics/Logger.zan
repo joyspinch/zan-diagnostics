@@ -70,15 +70,15 @@ public class Logger {
     public void Error(string msg) { this.Write(Log.ERROR, msg, null); }
     public void Fatal(string msg) { this.Write(Log.FATAL, msg, null); }
 
-    public void Trace(string msg, Dictionary<string, string> fields) { this.Write(Log.TRACE, msg, fields); }
-    public void Debug(string msg, Dictionary<string, string> fields) { this.Write(Log.DEBUG, msg, fields); }
-    public void Info(string msg, Dictionary<string, string> fields) { this.Write(Log.INFO, msg, fields); }
-    public void Warn(string msg, Dictionary<string, string> fields) { this.Write(Log.WARN, msg, fields); }
-    public void Error(string msg, Dictionary<string, string> fields) { this.Write(Log.ERROR, msg, fields); }
-    public void Fatal(string msg, Dictionary<string, string> fields) { this.Write(Log.FATAL, msg, fields); }
+    public void Trace(string msg, Dictionary<string, string>? fields) { this.Write(Log.TRACE, msg, fields); }
+    public void Debug(string msg, Dictionary<string, string>? fields) { this.Write(Log.DEBUG, msg, fields); }
+    public void Info(string msg, Dictionary<string, string>? fields) { this.Write(Log.INFO, msg, fields); }
+    public void Warn(string msg, Dictionary<string, string>? fields) { this.Write(Log.WARN, msg, fields); }
+    public void Error(string msg, Dictionary<string, string>? fields) { this.Write(Log.ERROR, msg, fields); }
+    public void Fatal(string msg, Dictionary<string, string>? fields) { this.Write(Log.FATAL, msg, fields); }
 
     // 写一条事件：级别过滤 → 造事件 → 挂上链路与作用域 → 投递。
-    public void Write(int level, string msg, Dictionary<string, string> fields) {
+    public void Write(int level, string msg, Dictionary<string, string>? fields) {
         if (!this.IsEnabled(level)) { return; }
         if (this.hub == null) { return; }
         LogEvent e = new LogEvent(level, this.category, msg);

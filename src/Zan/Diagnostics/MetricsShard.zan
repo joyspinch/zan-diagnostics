@@ -26,7 +26,7 @@ internal class MetricsShard {
     public List<SlowEntry> slowQueries;
     public int slowQueryWrite;
 
-    public List<ReqAgg> routeSlots;
+    public Dictionary<int, ReqAgg> routeSlots;
     public List<ReqAgg> reqAgg;
     public Dictionary<string, ReqAgg> reqIdx;
     public List<SqlAgg> sqlAgg;
@@ -59,7 +59,7 @@ internal class MetricsShard {
         this.queryMaxUs = 0;
         this.slowQueries = new List<SlowEntry>();
         this.slowQueryWrite = 0;
-        this.routeSlots = new List<ReqAgg>();
+        this.routeSlots = new Dictionary<int, ReqAgg>();
         this.reqAgg = new List<ReqAgg>();
         this.reqIdx = new Dictionary<string, ReqAgg>();
         this.sqlAgg = new List<SqlAgg>();
@@ -112,24 +112,29 @@ internal class MetricsShard {
     }
 
     public void FoldEndpoint(int slot, string method, string path, long us, int status, int reqAggCap) {
-        ReqAgg a = null;
+        ReqAgg? a = null;
         if (slot >= 0) {
             if (slot >= reqAggCap) { return; }
-            while (this.routeSlots.Count <= slot) { this.routeSlots.Add(null); }
-            a = this.routeSlots[slot];
-            if (a == null) {
-                a = new ReqAgg(method, path);
-                this.routeSlots[slot] = a;
-                this.AddAgg(a);
+            if (this.routeSlots.ContainsKey(slot)) {
+                a = this.routeSlots[slot];
+            } else {
+                ReqAgg created = new ReqAgg(method, path);
+                this.routeSlots[slot] = created;
+                this.AddAgg(created);
+                a = created;
             }
         } else {
             string key = method + " " + path;
-            if (!this.reqIdx.TryGetValue(key, out a)) {
+            if (this.reqIdx.ContainsKey(key)) {
+                a = this.reqIdx[key];
+            } else {
                 if (this.reqAgg.Count >= reqAggCap) { return; }
-                a = new ReqAgg(method, path);
-                this.AddAgg(a);
+                ReqAgg created = new ReqAgg(method, path);
+                this.AddAgg(created);
+                a = created;
             }
         }
+        if (a == null) { return; }
         a.count = a.count + 1;
         a.totalUs = a.totalUs + us;
         if (us > a.maxUs) { a.maxUs = us; }
@@ -153,13 +158,14 @@ internal class MetricsShard {
         this.sQuery[idx] = this.sQuery[idx] + 1;
         this.sQueryUs[idx] = this.sQueryUs[idx] + us;
 
-        SqlAgg a = null;
-        if (!this.sqlIdx.TryGetValue(norm, out a)) {
-            if (this.sqlAgg.Count < sqlAggCap) {
-                a = new SqlAgg(norm);
-                this.sqlAgg.Add(a);
-                this.sqlIdx.Add(norm, a);
-            }
+        SqlAgg? a = null;
+        if (this.sqlIdx.ContainsKey(norm)) {
+            a = this.sqlIdx[norm];
+        } else if (this.sqlAgg.Count < sqlAggCap) {
+            SqlAgg created = new SqlAgg(norm);
+            this.sqlAgg.Add(created);
+            this.sqlIdx.Add(norm, created);
+            a = created;
         }
         if (a != null) {
             a.count = a.count + 1;

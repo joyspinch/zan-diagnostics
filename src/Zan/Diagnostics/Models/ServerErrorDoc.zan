@@ -4,7 +4,7 @@ namespace Zan.Diagnostics;
 
 // RecentErrors() 返回的一条错误记录：ErrEntry 的对外投影。
 public class ServerErrorDoc {
-    public long ts;
-    public string origin;
-    public string detail;
+    public long ts = 0L;
+    public string origin = "";
+    public string detail = "";
 }

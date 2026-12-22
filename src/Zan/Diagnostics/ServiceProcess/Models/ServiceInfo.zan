@@ -3,8 +3,8 @@ using System;
 namespace Zan.Diagnostics.ServiceProcess;
 
 public class ServiceInfo {
-    public string name;
-    public string displayName;
-    public int state;
-    public int processId;
+    public string name = "";
+    public string displayName = "";
+    public int state = 0;
+    public int processId = 0;
 }

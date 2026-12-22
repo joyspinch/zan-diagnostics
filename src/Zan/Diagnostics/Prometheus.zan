@@ -18,37 +18,38 @@ public class Prometheus {
     // counter/gauge/histogram 样本：名字 + 标签集（键控结构，一对
     // List 平行存储标签键值——标签数固定为创建时给定，不是业务记录）。
     public class Sample {
-        public string name;
-        public List<string> labelKeys;
-        public List<string> labelValues;
-        public double value;
+        public string name = "";
+        public List<string> labelKeys = new List<string>();
+        public List<string> labelValues = new List<string>();
+        public double value = 0.0;
         // histogram 专用：桶上沿（不含 +Inf；输出时补最后一桶）与计数/和。
-        public List<double> bucketEdges;
-        public List<long> bucketCounts;
-        public long hCount;
-        public double hSum;
+        public List<double> bucketEdges = new List<double>();
+        public List<long> bucketCounts = new List<long>();
+        public long hCount = 0L;
+        public double hSum = 0.0;
         // 扁平化零容器调用热路径字段（多单元编译下避免 List<T> 跨单元索引调用）。
-        internal Sample familyNext;
-        internal int kLen;
-        internal string k0;
-        internal string k1;
-        internal string k2;
-        internal string v0;
-        internal string v1;
-        internal string v2;
-        internal string[] fastKeys;
-        internal string[] fastVals;
-        internal double[] fastEdges;
-        internal long[] fastCounts;
-        internal string[] fastBucketPrefixes;
-        internal bool edgesAscending;
+        internal Sample? familyNext = null;
+        internal int kLen = 0;
+        internal string k0 = "";
+        internal string k1 = "";
+        internal string k2 = "";
+        internal string v0 = "";
+        internal string v1 = "";
+        internal string v2 = "";
+        internal string[] fastKeys = new string[0];
+        internal string[] fastVals = new string[0];
+        internal double[] fastEdges = new double[0];
+        internal long[] fastCounts = new long[0];
+        internal string[] fastBucketPrefixes = new string[0];
+        internal bool histInit = false;
+        internal bool edgesAscending = true;
         // 预格式化渲染前缀缓存（注册时构建一次，Snapshot 热路径直接整块拷贝）。
-        internal string cachedLabelBrace;
-        internal string cachedLabelInner;
-        internal string cachedSamplePrefix;
-        internal string cachedInfPrefix;
-        internal string cachedSumPrefix;
-        internal string cachedCountPrefix;
+        internal string cachedLabelBrace = "";
+        internal string cachedLabelInner = "";
+        internal string cachedSamplePrefix = "";
+        internal string cachedInfPrefix = "";
+        internal string cachedSumPrefix = "";
+        internal string cachedCountPrefix = "";
     }
 
     List<Sample> metrics;
@@ -236,8 +237,8 @@ public class Prometheus {
         }
     }
 
-    Sample FindOrCreate(string rawName, string type, string helpText,
-                       List<string> labelKeys, List<string> labelValues) {
+    Sample? FindOrCreate(string rawName, string type, string helpText,
+                       List<string>? labelKeys, List<string>? labelValues) {
         if (rawName == null || rawName.Length == 0) { return null; }
 
         int lkCount = labelKeys != null ? labelKeys.Count : 0;
@@ -245,65 +246,70 @@ public class Prometheus {
 
         // 零分配快路径 1：无标签且已注册。
         if (lkCount == 0) {
-            Sample fast = null;
-            if (this.idx.TryGetValue(rawName, out fast)) {
-                return fast;
+            if (this.idx.ContainsKey(rawName)) {
+                return this.idx[rawName];
             }
-        } else {
+        } else if (labelKeys != null) {
             // 零分配快路径 2：侵入式链表 + 扁平标量字段比对（循环内零 List<T> 调用）。
-            Sample head = null;
-            if (this.familyHead.TryGetValue(rawName, out head)) {
+            if (this.familyHead.ContainsKey(rawName)) {
+                Sample head = this.familyHead[rawName];
                 int fc = 0;
                 if (this.familyCount.TryGetValue(rawName, out fc) && fc <= 16) {
                     if (lkCount == 1) {
                         string lk0 = labelKeys[0];
-                        string lv0 = lvCount > 0 ? labelValues[0] : "";
-                        Sample cand = head;
+                        string lv0 = (labelValues != null && lvCount > 0) ? labelValues[0] : "";
+                        Sample? cand = head;
                         while (cand != null) {
-                            if (cand.kLen == 1 && cand.v0 == lv0 && cand.k0 == lk0) { return cand; }
-                            cand = cand.familyNext;
+                            Sample cur = cand;
+                            if (cur.kLen == 1 && cur.v0 == lv0 && cur.k0 == lk0) { return cur; }
+                            cand = cur.familyNext;
                         }
                     } else if (lkCount == 2) {
                         string lk0 = labelKeys[0];
                         string lk1 = labelKeys[1];
-                        string lv0 = lvCount > 0 ? labelValues[0] : "";
-                        string lv1 = lvCount > 1 ? labelValues[1] : "";
-                        Sample cand = head;
+                        string lv0 = (labelValues != null && lvCount > 0) ? labelValues[0] : "";
+                        string lv1 = (labelValues != null && lvCount > 1) ? labelValues[1] : "";
+                        Sample? cand = head;
                         while (cand != null) {
-                            if (cand.kLen == 2 && cand.v0 == lv0 && cand.v1 == lv1
-                                && cand.k0 == lk0 && cand.k1 == lk1) { return cand; }
-                            cand = cand.familyNext;
+                            Sample cur = cand;
+                            if (cur.kLen == 2 && cur.v0 == lv0 && cur.v1 == lv1
+                                && cur.k0 == lk0 && cur.k1 == lk1) { return cur; }
+                            cand = cur.familyNext;
                         }
                     } else if (lkCount == 3) {
                         string lk0 = labelKeys[0];
                         string lk1 = labelKeys[1];
                         string lk2 = labelKeys[2];
-                        string lv0 = lvCount > 0 ? labelValues[0] : "";
-                        string lv1 = lvCount > 1 ? labelValues[1] : "";
-                        string lv2 = lvCount > 2 ? labelValues[2] : "";
-                        Sample cand = head;
+                        string lv0 = (labelValues != null && lvCount > 0) ? labelValues[0] : "";
+                        string lv1 = (labelValues != null && lvCount > 1) ? labelValues[1] : "";
+                        string lv2 = (labelValues != null && lvCount > 2) ? labelValues[2] : "";
+                        Sample? cand = head;
                         while (cand != null) {
-                            if (cand.kLen == 3 && cand.v1 == lv1 && cand.v0 == lv0 && cand.v2 == lv2
-                                && cand.k0 == lk0 && cand.k1 == lk1 && cand.k2 == lk2) { return cand; }
-                            cand = cand.familyNext;
+                            Sample cur = cand;
+                            if (cur.kLen == 3 && cur.v1 == lv1 && cur.v0 == lv0 && cur.v2 == lv2
+                                && cur.k0 == lk0 && cur.k1 == lk1 && cur.k2 == lk2) { return cur; }
+                            cand = cur.familyNext;
                         }
                     } else {
-                        Sample cand = head;
+                        Sample? cand = head;
                         while (cand != null) {
-                            if (cand.kLen == lkCount) {
-                                string[] fk = cand.fastKeys;
-                                string[] fv = cand.fastVals;
-                                bool match = true;
-                                for (int i = 0; i < lkCount; i = i + 1) {
-                                    string lv = i < lvCount ? labelValues[i] : "";
-                                    if (fv[i] != lv || fk[i] != labelKeys[i]) {
-                                        match = false;
-                                        break;
+                            Sample cur = cand;
+                            if (cur.kLen == lkCount) {
+                                string[] fk = cur.fastKeys;
+                                string[] fv = cur.fastVals;
+                                bool match = fk.Length >= lkCount && fv.Length >= lkCount;
+                                if (match) {
+                                    for (int i = 0; i < lkCount; i = i + 1) {
+                                        string lv = (labelValues != null && i < lvCount) ? labelValues[i] : "";
+                                        if (fv[i] != lv || fk[i] != labelKeys[i]) {
+                                            match = false;
+                                            break;
+                                        }
                                     }
                                 }
-                                if (match) { return cand; }
+                                if (match) { return cur; }
                             }
-                            cand = cand.familyNext;
+                            cand = cur.familyNext;
                         }
                     }
                 }
@@ -315,18 +321,18 @@ public class Prometheus {
         if (name.Length == 0) { return null; }
         List<string> ck = new List<string>();
         List<string> cv = new List<string>();
-        if (lkCount > 0) {
+        if (lkCount > 0 && labelKeys != null) {
             for (int i = 0; i < lkCount; i = i + 1) {
                 string k = Prometheus.CleanLabel(labelKeys[i]);
                 if (k.Length == 0) { continue; }
                 ck.Add(k);
-                cv.Add(i < lvCount ? labelValues[i] : "");
+                cv.Add((labelValues != null && i < lvCount) ? labelValues[i] : "");
             }
         }
         string labelBrace = Prometheus.BuildLabelBrace(ck, cv);
         string key = labelBrace.Length == 0 ? name : (name + labelBrace);
-        Sample s = null;
-        if (!this.idx.TryGetValue(key, out s)) {
+        Sample s;
+        if (!this.idx.ContainsKey(key)) {
             s = new Sample();
             s.name = name;
             s.labelKeys = ck;
@@ -352,17 +358,19 @@ public class Prometheus {
             s.cachedSamplePrefix = key + " ";
             this.metrics.Add(s);
             this.idx.Add(key, s);
-            Sample tail = null;
-            if (!this.familyTail.TryGetValue(name, out tail)) {
+            if (!this.familyTail.ContainsKey(name)) {
                 this.familyHead[name] = s;
                 this.familyTail[name] = s;
                 this.familyCount[name] = 1;
                 this.familyOrder.Add(name);
             } else {
+                Sample tail = this.familyTail[name];
                 tail.familyNext = s;
                 this.familyTail[name] = s;
                 this.familyCount[name] = this.familyCount[name] + 1;
             }
+        } else {
+            s = this.idx[key];
         }
         this.Declare(name, type, helpText);
         return s;
@@ -374,10 +382,10 @@ public class Prometheus {
     }
 
     public void CounterIncLabeled(string name, string helpText, double delta,
-                                  List<string> labelKeys, List<string> labelValues) {
+                                  List<string>? labelKeys, List<string>? labelValues) {
         if (!(delta >= 0.0) || delta != delta) { return; }
         lock (this) {
-            Sample s = this.FindOrCreate(name, "counter", helpText, labelKeys, labelValues);
+            Sample? s = this.FindOrCreate(name, "counter", helpText, labelKeys, labelValues);
             if (s == null) { return; }
             s.value = s.value + delta;
         }
@@ -389,9 +397,9 @@ public class Prometheus {
     }
 
     public void GaugeSetLabeled(string name, string helpText, double value,
-                                List<string> labelKeys, List<string> labelValues) {
+                                List<string>? labelKeys, List<string>? labelValues) {
         lock (this) {
-            Sample s = this.FindOrCreate(name, "gauge", helpText, labelKeys, labelValues);
+            Sample? s = this.FindOrCreate(name, "gauge", helpText, labelKeys, labelValues);
             if (s == null) { return; }
             s.value = value;
         }
@@ -400,20 +408,22 @@ public class Prometheus {
     // 直方图：edges 升序桶上沿（如 10/50/100/500/1000，单位自定）。
     // 观测值落入首个 >= 值的桶；sum/count 同步累计。同一样本重复
     // 调用即累计语义（与 prometheus client 的 Observe 一致）。
-    public void HistogramObserve(string name, string helpText, List<double> edges,
-                                 List<string> labelKeys, List<string> labelValues,
+    public void HistogramObserve(string name, string helpText, List<double>? edges,
+                                 List<string>? labelKeys, List<string>? labelValues,
                                  double v) {
         if (v != v) { return; }
         lock (this) {
-            Sample s = this.FindOrCreate(name, "histogram", helpText, labelKeys, labelValues);
+            Sample? s = this.FindOrCreate(name, "histogram", helpText, labelKeys, labelValues);
             if (s == null) { return; }
-            if (s.fastEdges == null) {
+            if (!s.histInit) {
                 int rawEn = edges != null ? edges.Count : 0;
                 List<double> cleanEdges = new List<double>();
-                for (int i = 0; i < rawEn; i = i + 1) {
-                    double e = edges[i];
-                    if (e != e) { continue; }
-                    cleanEdges.Add(e);
+                if (edges != null) {
+                    for (int i = 0; i < rawEn; i = i + 1) {
+                        double e = edges[i];
+                        if (e != e) { continue; }
+                        cleanEdges.Add(e);
+                    }
                 }
                 int en = cleanEdges.Count;
                 s.bucketEdges = new List<double>();
@@ -434,6 +444,7 @@ public class Prometheus {
                 s.fastEdges = fe;
                 s.fastCounts = fc;
                 s.fastBucketPrefixes = fp;
+                s.histInit = true;
                 s.edgesAscending = asc;
                 s.cachedInfPrefix = s.name + "_bucket{le=\"+Inf\"" + s.cachedLabelInner + " ";
                 s.cachedSumPrefix = s.name + "_sum" + s.cachedLabelBrace + " ";
@@ -594,27 +605,30 @@ public class Prometheus {
 
             for (int f = 0; f < fc; f = f + 1) {
                 string fname = this.familyOrder[f];
-                string hdr = null;
-                if (this.familyHeaders.TryGetValue(fname, out hdr)) {
+                string hdr = "";
+                if (this.familyHeaders.TryGetValue(fname, out hdr) && hdr.Length > 0) {
                     pos = Prometheus.AppendStr(ref buf, ref bp, pos, hdr);
                 }
-                Sample s = null;
-                this.familyHead.TryGetValue(fname, out s);
+                Sample? s = null;
+                if (this.familyHead.ContainsKey(fname)) {
+                    s = this.familyHead[fname];
+                }
                 while (s != null) {
-                    if (s.fastEdges != null) {
-                        string[] bps = s.fastBucketPrefixes;
-                        long[] bcs = s.fastCounts;
+                    Sample cur = s;
+                    if (cur.histInit) {
+                        string[] bps = cur.fastBucketPrefixes;
+                        long[] bcs = cur.fastCounts;
                         int bn = bps.Length;
                         for (int b = 0; b < bn; b = b + 1) {
                             pos = Prometheus.AppendCountLine(ref buf, ref bp, pos, bps[b], bcs[b]);
                         }
-                        pos = Prometheus.AppendCountLine(ref buf, ref bp, pos, s.cachedInfPrefix, s.hCount);
-                        pos = Prometheus.AppendDoubleLine(ref buf, ref bp, pos, s.cachedSumPrefix, s.hSum);
-                        pos = Prometheus.AppendCountLine(ref buf, ref bp, pos, s.cachedCountPrefix, s.hCount);
+                        pos = Prometheus.AppendCountLine(ref buf, ref bp, pos, cur.cachedInfPrefix, cur.hCount);
+                        pos = Prometheus.AppendDoubleLine(ref buf, ref bp, pos, cur.cachedSumPrefix, cur.hSum);
+                        pos = Prometheus.AppendCountLine(ref buf, ref bp, pos, cur.cachedCountPrefix, cur.hCount);
                     } else {
-                        pos = Prometheus.AppendDoubleLine(ref buf, ref bp, pos, s.cachedSamplePrefix, s.value);
+                        pos = Prometheus.AppendDoubleLine(ref buf, ref bp, pos, cur.cachedSamplePrefix, cur.value);
                     }
-                    s = s.familyNext;
+                    s = cur.familyNext;
                 }
             }
             return NativeMemory.GetString(bp, 0, pos);

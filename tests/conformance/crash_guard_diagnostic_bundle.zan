@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using Zan.Diagnostics;
+using Zan.IO.Compression;
+using Zan.Json;
+
+class CrashGuardDiagnosticBundleTest {
+    static void Check(bool cond, string label) {
+        if (!cond) {
+            Console.ErrorWriteLine("[FAIL] " + label);
+            Environment.Exit(1);
+        }
+    }
+
+    public static int Main() {
+        string root = Path.Combine(Directory.GetCurrentDirectory(), "_scratch_cg_" + Convert.ToString(DateTime.GetCurrentUnixMilliseconds()));
+        Directory.CreateDirectoryRecursive(root);
+        try {
+            string dataDir = Path.Combine(root, "appdata");
+            string cDir = Path.Combine(dataDir, "crashes");
+            Directory.CreateDirectoryRecursive(cDir);
+
+            // 1. Seed a raw unredacted native crash JSON left by a prior hard crash
+            string secretUser = "AlicePrivate_901";
+            string secretBearer = "sk-live-SuperSecretToken9911";
+            string secretEmail = "vip_buyer@corp-example.cn";
+            string rawNative = "{\"schema\":\"zan-crash-v1\",\"kind\":\"unhandled_exception\",\"exception\":\"NullReferenceException\","
+                + "\"message\":\"Failed opening /Users/" + secretUser + "/doc.xmind for " + secretEmail + " Bearer " + secretBearer + "\","
+                + "\"frames\":[\"0x100401020\",\"0x100401088\"]}";
+            File.WriteAllText(Path.Combine(cDir, "last_native_crash.json"), rawNative);
+
+            CrashBootStatus boot1 = CrashGuard.Install("ZanTestApp", "2.4.0", dataDir);
+            Check(boot1.recoveredNativeCrash, "harvest prior native crash");
+            Check(boot1.consecutiveCrashes == 1, "consecutive crash count 1 after native crash");
+            Check(!boot1.enterSafeMode, "not in safe mode on 1st crash");
+            Check(!File.Exists(Path.Combine(cDir, "last_native_crash.json")), "raw unredacted native crash deleted");
+            Check(boot1.recoveredReportPath.Length > 0 && File.Exists(boot1.recoveredReportPath), "redacted native crash archived");
+            string archivedNative = File.ReadAllText(boot1.recoveredReportPath);
+            Check(archivedNative.IndexOf(secretUser) < 0, "native crash user path redacted");
+            Check(archivedNative.IndexOf(secretBearer) < 0, "native crash sk- token redacted");
+            Check(archivedNative.IndexOf(secretEmail) < 0, "native crash email redacted");
+
+            // Simulate a 2nd ungraceful exit after pending update verify -> safe mode + rollback
+            CrashGuard.MarkUpdatePendingVerify("2.5.0");
+            CrashGuard.SimulateAbnormalExitForTest();
+
+            CrashBootStatus boot2 = CrashGuard.Install("ZanTestApp", "2.5.0", dataDir);
+            Check(boot2.consecutiveCrashes >= 1, "crash counter tracked after pending update");
+            CrashGuard.SimulateAbnormalExitForTest();
+
+            CrashBootStatus boot3 = CrashGuard.Install("ZanTestApp", "2.5.0", dataDir);
+            Check(boot3.consecutiveCrashes >= CrashGuard.SafeModeCrashThreshold, "consecutive crashes reach threshold");
+            Check(boot3.enterSafeMode, "enter safe mode at threshold");
+            Check(boot3.needsUpdateRollback, "trigger update rollback when pending verify crashes repeatedly");
+
+            // 2. Stack sampling + UnhandledException + Breadcrumb capture
+            List<string> sampled = CrashGuard.SampleStackFrames(0, 12);
+            Check(sampled.Count > 0 && sampled[0].StartsWith("0x"), "native stack sampling returns hex frames");
+
+            CrashGuard.RecordBreadcrumb("auth", "login user=" + secretEmail + " token=PlainTok777");
+            Exception inner = new Exception("C:\\Users\\" + secretUser + "\\secret.ini password=MyDbPassword123");
+            Exception outer = new Exception("Gateway failure ghp_GitHubPatSecret888", inner);
+            ExceptionManager.Report("UiDispatcher", outer, 42L, null);
+
+            // 3. Config & Log registration + blocked secret file protection
+            string jsonCfg = Path.Combine(root, "app.json");
+            File.WriteAllText(jsonCfg,
+                "{\"official\":{\"baseUrl\":\"api.zan.local\",\"accessToken\":\"JsonAccessSecret111\"},"
+                + "\"custom\":{\"chatApiKey\":\"sk-JsonChatKey222\",\"model\":\"zan-pro\"},"
+                + "\"workspace\":\"/Users/" + secretUser + "/projects\"}");
+
+            string iniCfg = Path.Combine(root, "config.ini");
+            File.WriteAllText(iniCfg,
+                "[main]\n"
+                + "aiRelayKey=RelaySecret333\n"
+                + "fsSecret=FeishuSecret444\n"
+                + "loginAccounts=[{\"name\":\"shopA\",\"pass\":\"IniShopPass555\"}]\n"
+                + "theme=dark\n");
+
+            string blockedDb = Path.Combine(root, "local.sqlite");
+            File.WriteAllText(blockedDb, "RAW_SQLITE_SECRET_999");
+            string blockedKey = Path.Combine(root, "private.key");
+            File.WriteAllText(blockedKey, "RAW_PEM_PRIVATE_KEY_999");
+
+            string appLog = Path.Combine(root, "runtime.log");
+            string logUrl = "https" + "://api.zan.local/sync?token=UrlQueryTok666&sycmToken=SycmSecret777";
+            File.WriteAllText(appLog,
+                "2026-12-22 INFO calling " + logUrl + " Cookie: sid=CookieVal888 user=/home/" + secretUser + "/work\n");
+
+            CrashGuard.RegisterConfigFile(jsonCfg);
+            CrashGuard.RegisterConfigFile(iniCfg);
+            CrashGuard.RegisterConfigFile(blockedDb);
+            CrashGuard.RegisterConfigFile(blockedKey);
+            CrashGuard.RegisterLogFile(appLog);
+
+            // 4. Export JSON bundle + CLI --export-diagnostics ZIP bundle & verify zero secret leakage
+            string outJson = Path.Combine(root, "diag_bundle.json");
+            string err = "";
+            Check(CrashGuard.ExportDiagnostics(outJson, out err), "export JSON diagnostic bundle: " + err);
+            string jsonBundleText = File.ReadAllText(outJson);
+            Check(jsonBundleText.IndexOf("ZanTestApp") >= 0, "JSON bundle contains appName");
+            Check(jsonBundleText.IndexOf("stackFrames") >= 0, "JSON bundle contains sampled stackFrames");
+            Check(jsonBundleText.IndexOf("zan-pro") >= 0 && jsonBundleText.IndexOf("theme=dark") >= 0,
+                "non-sensitive config keys preserved");
+
+            List<string> forbidden = new List<string>();
+            forbidden.Add(secretUser);
+            forbidden.Add(secretBearer);
+            forbidden.Add(secretEmail);
+            forbidden.Add("PlainTok777");
+            forbidden.Add("MyDbPassword123");
+            forbidden.Add("GitHubPatSecret888");
+            forbidden.Add("JsonAccessSecret111");
+            forbidden.Add("JsonChatKey222");
+            forbidden.Add("RelaySecret333");
+            forbidden.Add("FeishuSecret444");
+            forbidden.Add("IniShopPass555");
+            forbidden.Add("RAW_SQLITE_SECRET_999");
+            forbidden.Add("RAW_PEM_PRIVATE_KEY_999");
+            forbidden.Add("UrlQueryTok666");
+            forbidden.Add("SycmSecret777");
+            forbidden.Add("CookieVal888");
+            for (int i = 0; i < forbidden.Count; i = i + 1) {
+                Check(jsonBundleText.IndexOf(forbidden[i]) < 0, "redacted secret not present: item#" + Convert.ToString(i));
+            }
+
+            string outZip = Path.Combine(root, "diag_bundle.zip");
+            int cliExit = 99;
+            string[] cliArgs = new string[2];
+            cliArgs[0] = "--export-diagnostics";
+            cliArgs[1] = outZip;
+            Check(CrashGuard.TryHandleCliArgs(cliArgs, out cliExit) && cliExit == 0, "CLI --export-diagnostics .zip succeeded");
+            Check(File.Exists(outZip) && File.GetSize64(outZip) > 64L, "ZIP bundle created on disk");
+
+            using (FileStream zfs = FileStream.Open(outZip, "rb")) {
+                ZipFileReader zr = new ZipFileReader(zfs);
+                byte[] mfRaw = zr.Read("manifest.json", 262144);
+                string mfText = mfRaw.ToStr(0, mfRaw.Length);
+                JsonValue mfDoc = JsonValue.Parse(mfText);
+
+                List<string> zipPaths = new List<string>();
+                zipPaths.Add("manifest.json");
+                JsonValue? crList = mfDoc.Get("includedCrashes");
+                Check(crList != null && crList.IsArray() && crList.Count() > 0, "ZIP manifest lists crash reports");
+                if (crList != null) {
+                    for (int i = 0; i < crList.Count(); i = i + 1) {
+                        JsonValue? it = crList.At(i);
+                        if (it != null && it.strVal != null) { zipPaths.Add("crashes/" + it.strVal); }
+                    }
+                }
+                JsonValue? cfgList = mfDoc.Get("includedConfigs");
+                Check(cfgList != null && cfgList.IsArray() && cfgList.Count() == 2, "ZIP manifest lists 2 allowed configs (blocked .sqlite/.key)");
+                if (cfgList != null) {
+                    for (int i = 0; i < cfgList.Count(); i = i + 1) {
+                        JsonValue? it = cfgList.At(i);
+                        if (it != null && it.strVal != null) { zipPaths.Add("config/" + it.strVal); }
+                    }
+                }
+                JsonValue? lgList = mfDoc.Get("includedLogs");
+                Check(lgList != null && lgList.IsArray() && lgList.Count() == 1, "ZIP manifest lists 1 sanitized log");
+                if (lgList != null) {
+                    for (int i = 0; i < lgList.Count(); i = i + 1) {
+                        JsonValue? it = lgList.At(i);
+                        if (it != null && it.strVal != null) { zipPaths.Add("logs/" + it.strVal); }
+                    }
+                }
+
+                for (int i = 0; i < zipPaths.Count; i = i + 1) {
+                    string en = zipPaths[i];
+                    byte[] rawEntry = zr.Read(en, 262144);
+                    string entryText = rawEntry.ToStr(0, rawEntry.Length);
+                    for (int k = 0; k < forbidden.Count; k = k + 1) {
+                        Check(entryText.IndexOf(forbidden[k]) < 0, "ZIP entry zero-secret check: " + en);
+                    }
+                }
+            }
+
+            // Symlink output target must fail closed on POSIX
+            #if !WINDOWS
+            string symTarget = Path.Combine(root, "real_target.json");
+            File.WriteAllText(symTarget, "keep");
+            string symOut = Path.Combine(root, "symlink_out.json");
+            if (File.CreateSymbolicLink(symOut, symTarget)) {
+                string symErr = "";
+                Check(!CrashGuard.ExportDiagnostics(symOut, out symErr), "reject symlink diagnostic output path");
+                Check(File.ReadAllText(symTarget) == "keep", "symlink target untouched");
+            }
+            #endif
+
+            // MarkHealthy resets consecutive crashes and safe mode
+            CrashGuard.MarkHealthy();
+            Check(CrashGuard.ConsecutiveCrashes() == 0 && !CrashGuard.IsSafeMode(), "MarkHealthy resets crash state");
+
+            CrashGuard.Shutdown();
+            Console.WriteLine("crash_guard_diagnostic_bundle: OK");
+            return 0;
+        } finally {
+            CrashGuard.Shutdown();
+            try {
+                if (Directory.Exists(root)) { Directory.DeleteRecursive(root); }
+            } catch (Exception) { }
+        }
+    }
+}

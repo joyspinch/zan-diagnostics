@@ -31,7 +31,7 @@ public class ServiceProcess {
         qargs.Add("all");
         ProcessResult qres = Process.CaptureSafe("sc.exe", qargs);
         List<string> lines = qres.lines;
-        ServiceInfo cur = null;
+        ServiceInfo? cur = null;
         for (int i = 0; i < lines.Count; i = i + 1) {
             string line = lines[i];
             if (TextUtil.StartsWithOr(line, "SERVICE_NAME:", false)) {
@@ -66,7 +66,7 @@ public class ServiceProcess {
         return true;
     }
 
-    public static ServiceInfo Get(string name) {
+    public static ServiceInfo? Get(string name) {
         if (!ServiceProcess.IsSafeServiceName(name)) { return null; }
         #if WINDOWS
         List<string> qargs = new List<string>();
@@ -74,7 +74,7 @@ public class ServiceProcess {
         qargs.Add(name);
         ProcessResult qres = Process.CaptureSafe("sc.exe", qargs);
         List<string> lines = qres.lines;
-        string first = ServiceProcess.FirstNonEmpty(lines);
+        string? first = ServiceProcess.FirstNonEmpty(lines);
         if (first == null || !TextUtil.StartsWithOr(first, "SERVICE_NAME:", false)) {
             return null;
         }
@@ -128,7 +128,7 @@ public class ServiceProcess {
         ServiceProcess.Stop(name);
         int waited = 0;
         while (waited < 10000) {
-            ServiceInfo s = ServiceProcess.Get(name);
+            ServiceInfo? s = ServiceProcess.Get(name);
             if (s == null || s.state == 1 /* STOPPED */) { break; }
             Thread.Sleep(100);
             waited = waited + 100;
@@ -151,7 +151,7 @@ public class ServiceProcess {
         ServiceProcess.Stop(name);
         int waited = 0;
         while (waited < 10000) {
-            ServiceInfo s = ServiceProcess.Get(name);
+            ServiceInfo? s = ServiceProcess.Get(name);
             if (s == null || s.state == 1 /* STOPPED */) { break; }
             await Task.Delay(100);
             waited = waited + 100;
@@ -252,7 +252,7 @@ public class ServiceProcess {
     }
 
     // 返回首个非空白行；没有非空行时返回 null。
-    private static string FirstNonEmpty(List<string> lines) {
+    private static string? FirstNonEmpty(List<string> lines) {
         for (int i = 0; i < lines.Count; i = i + 1) {
             if (TextUtil.TrimOrEmpty(lines[i]).Length > 0) { return lines[i]; }
         }

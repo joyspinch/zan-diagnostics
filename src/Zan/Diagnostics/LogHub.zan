@@ -132,18 +132,18 @@ public class LogHub {
         if (this.processSinks) {
             Log.EmitProcess(e);
         }
-        LogSink[] snap = null;
+        List<LogSink>? snap = null;
         lock (this) {
             int n = this.sinks.Count;
             if (n > 0) {
-                snap = new LogSink[n];
+                snap = new List<LogSink>(n);
                 for (int i = 0; i < n; i = i + 1) {
-                    snap[i] = this.sinks[i];
+                    snap.Add(this.sinks[i]);
                 }
             }
         }
         if (snap != null) {
-            for (int i = 0; i < snap.Length; i = i + 1) {
+            for (int i = 0; i < snap.Count; i = i + 1) {
                 snap[i].Write(e);
             }
         }

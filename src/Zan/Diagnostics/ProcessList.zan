@@ -45,7 +45,7 @@ public class ProcessList {
 
     // 单个 pid 的详细信息：额外填充 exePath 与 memoryBytes。进程不存在
     // （或拒绝访问）时返回 null。
-    public static ProcessEntry ByPid(int pid) {
+    public static ProcessEntry? ByPid(int pid) {
         if (pid <= 0) { return null; }
         List<ProcessEntry> all = ProcessList.List();
         for (int i = 0; i < all.Count; i = i + 1) {

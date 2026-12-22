@@ -1,0 +1,728 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+using Zan.Json;
+
+namespace Zan.Diagnostics;
+
+// 启动哨兵快照：记录连续未正常退出次数、安全模式建议、更新验证回滚信号与上次硬崩溃回收状态。
+public class CrashBootStatus {
+    public int consecutiveCrashes = 0;
+    public bool enterSafeMode = false;
+    public bool needsUpdateRollback = false;
+    public bool recoveredNativeCrash = false;
+    public string lastVersion = "";
+    public string recoveredReportPath = "";
+}
+
+// 跨应用商业桌面端崩溃守护底座：未捕获同步/异步异常与原生崩溃堆栈采样、启动安全模式哨兵、面包屑追踪与一键脱敏诊断包导出。
+public static class CrashGuard {
+    public const int SafeModeCrashThreshold = 2;
+    public const int MaxRetainedReports = 20;
+    public const int MaxBreadcrumbs = 16;
+
+    #if WINDOWS
+    [DllImport("kernel32", EntryPoint = "RtlCaptureStackBackTrace")]
+    private static extern ushort WinCaptureStackBackTrace(uint framesToSkip, uint framesToCapture, nint backTrace, nint backTraceHash);
+    #else
+    [DllImport("crt", EntryPoint = "backtrace")]
+    private static extern int PosixBacktrace(nint buffer, int size);
+    #endif
+
+    private static object guardLock = new object();
+    private static bool installed = false;
+    private static string appName = "";
+    private static string appVersion = "1.0.0";
+    private static string dataDir = "";
+    private static int consecutiveCrashes = 0;
+    private static bool safeMode = false;
+    private static bool needsRollback = false;
+    private static int reportSeq = 0;
+    private static ulong breadcrumbSeq = 0UL;
+
+    private static List<string>? breadcrumbs = null;
+    private static List<string>? registeredConfigs = null;
+    private static List<string>? registeredLogs = null;
+    private static UnhandledExceptionHandler? unhandledDelegate = null;
+    private static UnobservedTaskExceptionHandler? unobservedDelegate = null;
+
+    public static string OsName() {
+        #if WINDOWS
+        return "Windows";
+        #elif MACOS
+        return "macOS";
+        #elif LINUX
+        return "Linux";
+        #else
+        return "Unknown";
+        #endif
+    }
+
+    public static string ArchName() {
+        #if ARCH_ARM64 || ARM64
+        return "arm64";
+        #elif ARCH_X86 || X86
+        return "x86";
+        #else
+        return Environment.Is64BitProcess ? "x64" : "x86";
+        #endif
+    }
+
+    public static string AppName() {
+        lock (CrashGuard.guardLock) {
+            return CrashGuard.appName.Length > 0 ? CrashGuard.appName : "ZanApp";
+        }
+    }
+
+    public static string AppVersion() {
+        lock (CrashGuard.guardLock) {
+            return CrashGuard.appVersion.Length > 0 ? CrashGuard.appVersion : "1.0.0";
+        }
+    }
+
+    public static int ConsecutiveCrashes() {
+        lock (CrashGuard.guardLock) { return CrashGuard.consecutiveCrashes; }
+    }
+
+    public static bool IsSafeMode() {
+        lock (CrashGuard.guardLock) { return CrashGuard.safeMode; }
+    }
+
+    public static bool NeedsUpdateRollback() {
+        lock (CrashGuard.guardLock) { return CrashGuard.needsRollback; }
+    }
+
+    public static string DefaultDataDirectory(string name) {
+        string clean = (name != null && name.Trim().Length > 0) ? name.Trim() : "ZanApp";
+        #if WINDOWS
+        string localApp = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (localApp != null && localApp.Length > 0) {
+            return Path.Combine(localApp, clean);
+        }
+        string appData = Environment.GetEnvironmentVariable("APPDATA");
+        if (appData != null && appData.Length > 0) {
+            return Path.Combine(appData, clean);
+        }
+        #elif MACOS
+        string home = Environment.GetEnvironmentVariable("HOME");
+        if (home != null && home.Length > 0) {
+            return Path.Combine(Path.Combine(Path.Combine(home, "Library"), "Application Support"), clean);
+        }
+        #else
+        string xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (xdg != null && xdg.Length > 0) {
+            return Path.Combine(xdg, clean);
+        }
+        string homeL = Environment.GetEnvironmentVariable("HOME");
+        if (homeL != null && homeL.Length > 0) {
+            return Path.Combine(Path.Combine(Path.Combine(homeL, ".local"), "share"), clean);
+        }
+        #endif
+        return Path.Combine(Environment.CurrentDirectory, "." + clean.ToLower() + "_diag");
+    }
+
+    public static string CrashDirectory() {
+        string root = "";
+        string name = "";
+        lock (CrashGuard.guardLock) {
+            root = CrashGuard.dataDir;
+            name = CrashGuard.appName;
+        }
+        if (root.Length == 0) {
+            root = CrashGuard.DefaultDataDirectory(name);
+        }
+        return Path.Combine(root, "crashes");
+    }
+
+    static string FormatHexU64(ulong val) {
+        if (val == 0UL) { return "0x0"; }
+        string digits = "0123456789abcdef";
+        byte[] tmp = new byte[16];
+        int n = 0;
+        ulong cur = val;
+        while (cur != 0UL && n < 16) {
+            int d = (int)(cur & 15UL);
+            tmp[n] = (byte)(digits[d] & 255);
+            cur = cur >> 4;
+            n = n + 1;
+        }
+        byte[] outBytes = new byte[2 + n];
+        outBytes[0] = (byte)48;
+        outBytes[1] = (byte)120;
+        for (int i = 0; i < n; i = i + 1) {
+            outBytes[2 + i] = tmp[n - 1 - i];
+        }
+        return outBytes.ToStr(0, 2 + n);
+    }
+
+    // 采集当前调用线程原生指令指针堆栈（Windows RtlCaptureStackBackTrace / POSIX backtrace），零堆外泄漏。
+    public static List<string> SampleStackFrames(int skipFrames = 1, int maxFrames = 24) {
+        List<string> frames = new List<string>();
+        int cap = maxFrames;
+        if (cap < 1) { cap = 1; }
+        if (cap > 64) { cap = 64; }
+        int skip = skipFrames < 0 ? 0 : skipFrames;
+        int ptrSize = Environment.Is64BitProcess ? 8 : 4;
+        int totalCap = skip + cap;
+        nint buf = NativeMemory.Alloc(totalCap * ptrSize);
+        if (buf == 0) { return frames; }
+        try {
+            NativeMemory.Fill(buf, 0, totalCap * ptrSize);
+            int got = 0;
+            #if WINDOWS
+            got = (int)CrashGuard.WinCaptureStackBackTrace((uint)skip, (uint)cap, buf, (nint)0);
+            if (got == 0 && skip > 0) {
+                got = (int)CrashGuard.WinCaptureStackBackTrace(0U, (uint)cap, buf, (nint)0);
+            }
+            int startIdx = 0;
+            #else
+            got = CrashGuard.PosixBacktrace(buf, totalCap);
+            int startIdx = (got > skip) ? skip : 0;
+            #endif
+            if (Environment.Is64BitProcess) {
+                Span<long> sp = new Span<long>(buf, totalCap);
+                for (int i = startIdx; i < got && frames.Count < cap; i = i + 1) {
+                    ulong addr = (ulong)sp[i];
+                    if (addr != 0UL) {
+                        frames.Add(CrashGuard.FormatHexU64(addr));
+                    }
+                }
+            } else {
+                Span<int> sp32 = new Span<int>(buf, totalCap);
+                for (int i = startIdx; i < got && frames.Count < cap; i = i + 1) {
+                    ulong addr32 = (ulong)(uint)sp32[i];
+                    if (addr32 != 0UL) {
+                        frames.Add(CrashGuard.FormatHexU64(addr32));
+                    }
+                }
+            }
+        } finally {
+            NativeMemory.Free(buf);
+        }
+        return frames;
+    }
+
+    static int ParseNonNegInt(string s, int fallback) {
+        if (s.Length == 0) { return fallback; }
+        int v = 0;
+        for (int i = 0; i < s.Length; i = i + 1) {
+            int c = s[i] & 255;
+            if (c < 48 || c > 57) { return fallback; }
+            if (v > (2147483647 - (c - 48)) / 10) { return fallback; }
+            v = v * 10 + (c - 48);
+        }
+        return v;
+    }
+
+    static void ReadBootState(string path, out bool inFlight, out int crashes, out string lastVer, out bool pendingVerify) {
+        inFlight = false;
+        crashes = 0;
+        lastVer = "";
+        pendingVerify = false;
+        if (!File.Exists(path) || File.IsReparsePoint(path)) { return; }
+        try {
+            string raw = File.ReadAllText(path);
+            List<string> lines = raw.Split("\n");
+            for (int i = 0; i < lines.Count; i = i + 1) {
+                string line = lines[i].Trim();
+                int eq = line.IndexOf("=");
+                if (eq <= 0) { continue; }
+                string k = line.Substring(0, eq).Trim();
+                string v = line.Substring(eq + 1, line.Length - eq - 1).Trim();
+                if (k == "in_flight") { inFlight = (v == "1" || v == "true"); }
+                else if (k == "consecutive_crashes") { crashes = CrashGuard.ParseNonNegInt(v, 0); }
+                else if (k == "last_version") { lastVer = v; }
+                else if (k == "pending_update_verify") { pendingVerify = (v == "1" || v == "true"); }
+            }
+        } catch (Exception) { }
+    }
+
+    static void WriteBootState(string path, bool inFlight, int crashes, string lastVer, bool pendingVerify) {
+        try {
+            string? dir = Path.GetDirectoryName(path);
+            if (dir != null && dir.Length > 0 && !Directory.Exists(dir)) {
+                Directory.CreateDirectoryRecursive(dir);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("in_flight=").Append(inFlight ? "1" : "0").Append("\n");
+            sb.Append("consecutive_crashes=").Append(Convert.ToString(crashes)).Append("\n");
+            sb.Append("last_version=").Append(lastVer.Replace("\r", "").Replace("\n", "")).Append("\n");
+            sb.Append("pending_update_verify=").Append(pendingVerify ? "1" : "0").Append("\n");
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, sb.ToString());
+            File.Move(tmp, path, true);
+        } catch (Exception) { }
+    }
+
+    static void PruneOldCrashReports(string cDir) {
+        if (!Directory.Exists(cDir)) { return; }
+        try {
+            List<string> files = Directory.GetFileNames(cDir);
+            List<string> reports = new List<string>();
+            for (int i = 0; i < files.Count; i = i + 1) {
+                string fn = files[i];
+                if (fn.StartsWith("crash_") && fn.EndsWith(".json")) {
+                    reports.Add(fn);
+                }
+            }
+            if (reports.Count <= CrashGuard.MaxRetainedReports) { return; }
+            reports.Sort();
+            int drop = reports.Count - CrashGuard.MaxRetainedReports;
+            for (int i = 0; i < drop; i = i + 1) {
+                string p = Path.Combine(cDir, reports[i]);
+                if (File.Exists(p)) {
+                    try { File.Delete(p); } catch (Exception) { }
+                }
+            }
+        } catch (Exception) { }
+    }
+
+    static string HarvestPriorNativeCrash(string cDir, string curAppName, string curVersion) {
+        string nativeJson = Path.Combine(cDir, "last_native_crash.json");
+        string rawLog = Path.Combine(cDir, "zan_crash.log");
+        string recovered = "";
+        if (File.Exists(nativeJson) && !File.IsReparsePoint(nativeJson)) {
+            try {
+                string raw = File.ReadAllText(nativeJson);
+                File.Delete(nativeJson);
+                if (raw.Trim().Length > 0) {
+                    long ts = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+                    string outName = "crash_" + Convert.ToString(ts) + "_native.json";
+                    string outPath = Path.Combine(cDir, outName);
+                    string sanitized = DiagnosticBundle.RedactConfigText(outName, raw);
+                    File.WriteAllText(outPath + ".tmp", sanitized + "\n");
+                    File.Move(outPath + ".tmp", outPath, true);
+                    CrashGuard.PruneOldCrashReports(cDir);
+                    recovered = outPath;
+                }
+            } catch (Exception) { }
+        }
+        if (File.Exists(rawLog) && !File.IsReparsePoint(rawLog)) {
+            try {
+                string logRaw = File.ReadAllText(rawLog);
+                File.Delete(rawLog);
+                if (recovered.Length == 0 && logRaw.Trim().Length > 0) {
+                    long ts2 = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+                    string outName2 = "crash_" + Convert.ToString(ts2) + "_signal.json";
+                    string outPath2 = Path.Combine(cDir, outName2);
+                    JsonValue obj = JsonValue.NewObject();
+                    obj.PutInt("schemaVersion", 1L);
+                    obj.PutInt("timestampUnix", ts2);
+                    obj.PutStr("appName", curAppName);
+                    obj.PutStr("appVersion", curVersion);
+                    obj.PutStr("os", CrashGuard.OsName());
+                    obj.PutStr("arch", CrashGuard.ArchName());
+                    obj.PutStr("category", "native_signal");
+                    obj.PutStr("message", DiagnosticBundle.RedactText(logRaw));
+                    File.WriteAllText(outPath2 + ".tmp", obj.ToJson() + "\n");
+                    File.Move(outPath2 + ".tmp", outPath2, true);
+                    CrashGuard.PruneOldCrashReports(cDir);
+                    recovered = outPath2;
+                }
+            } catch (Exception) { }
+        }
+        return recovered;
+    }
+
+    // 安装全局崩溃守护：回收并脱敏上次硬崩溃现场、写入启动哨兵、挂载同步/异步未捕获异常堆栈采样器。
+    public static CrashBootStatus Install(string name, string version, string customDataDir = "") {
+        string cleanName = (name != null && name.Trim().Length > 0) ? name.Trim() : "ZanApp";
+        string cleanVer = (version != null && version.Trim().Length > 0) ? version.Trim() : "1.0.0";
+        string rootDir = (customDataDir != null && customDataDir.Trim().Length > 0)
+            ? customDataDir.Trim()
+            : CrashGuard.DefaultDataDirectory(cleanName);
+        string cDir = Path.Combine(rootDir, "crashes");
+        try {
+            if (!Directory.Exists(cDir)) {
+                Directory.CreateDirectoryRecursive(cDir);
+            }
+        } catch (Exception) { }
+
+        string recoveredPath = CrashGuard.HarvestPriorNativeCrash(cDir, cleanName, cleanVer);
+        string nativeTarget = Path.Combine(cDir, "last_native_crash.json");
+        try {
+            Environment.SetEnvironmentVariable("ZAN_CRASH_JSON", nativeTarget);
+        } catch (Exception) { }
+
+        string bootPath = Path.Combine(cDir, "boot_state.ini");
+        bool prevInFlight = false;
+        int prevCrashes = 0;
+        string prevVer = "";
+        bool prevPendingVerify = false;
+        CrashGuard.ReadBootState(bootPath, out prevInFlight, out prevCrashes, out prevVer, out prevPendingVerify);
+
+        int nextCrashes = (prevInFlight || recoveredPath.Length > 0) ? (prevCrashes + 1) : 0;
+        bool enterSafe = nextCrashes >= CrashGuard.SafeModeCrashThreshold;
+        bool rollback = prevPendingVerify && enterSafe;
+        CrashGuard.WriteBootState(bootPath, true, nextCrashes, cleanVer, prevPendingVerify);
+
+        UnhandledExceptionHandler? toRegUnhandled = null;
+        UnobservedTaskExceptionHandler? toRegUnobserved = null;
+
+        lock (CrashGuard.guardLock) {
+            CrashGuard.appName = cleanName;
+            CrashGuard.appVersion = cleanVer;
+            CrashGuard.dataDir = rootDir;
+            CrashGuard.consecutiveCrashes = nextCrashes;
+            CrashGuard.safeMode = enterSafe;
+            CrashGuard.needsRollback = rollback;
+            if (CrashGuard.breadcrumbs == null) { CrashGuard.breadcrumbs = new List<string>(); }
+            if (CrashGuard.registeredConfigs == null) { CrashGuard.registeredConfigs = new List<string>(); }
+            if (CrashGuard.registeredLogs == null) { CrashGuard.registeredLogs = new List<string>(); }
+            if (!CrashGuard.installed) {
+                UnhandledExceptionHandler uh = CrashGuard.HandleUnhandledException;
+                UnobservedTaskExceptionHandler ut = CrashGuard.HandleUnobservedTaskException;
+                CrashGuard.unhandledDelegate = uh;
+                CrashGuard.unobservedDelegate = ut;
+                toRegUnhandled = uh;
+                toRegUnobserved = ut;
+                CrashGuard.installed = true;
+            }
+        }
+
+        if (toRegUnhandled != null) {
+            ExceptionManager.OnUnhandled(toRegUnhandled);
+        }
+        if (toRegUnobserved != null) {
+            TaskScheduler.AddUnobservedTaskException(toRegUnobserved);
+        }
+
+        CrashBootStatus st = new CrashBootStatus();
+        st.consecutiveCrashes = nextCrashes;
+        st.enterSafeMode = enterSafe;
+        st.needsUpdateRollback = rollback;
+        st.recoveredNativeCrash = recoveredPath.Length > 0;
+        st.lastVersion = prevVer;
+        st.recoveredReportPath = recoveredPath;
+        return st;
+    }
+
+    // 主界面首帧渲染或服务主循环就绪后调用，清零连续崩溃计数。
+    public static void MarkHealthy() {
+        string root = "";
+        string ver = "";
+        lock (CrashGuard.guardLock) {
+            root = CrashGuard.dataDir;
+            ver = CrashGuard.appVersion;
+            CrashGuard.consecutiveCrashes = 0;
+            CrashGuard.safeMode = false;
+            CrashGuard.needsRollback = false;
+        }
+        if (root.Length == 0) { return; }
+        string bootPath = Path.Combine(Path.Combine(root, "crashes"), "boot_state.ini");
+        CrashGuard.WriteBootState(bootPath, false, 0, ver, false);
+    }
+
+    // 安装新版本更新后调用，使下次启动进入更新健康验证窗口。
+    public static void MarkUpdatePendingVerify(string targetVersion) {
+        string root = "";
+        string ver = "";
+        lock (CrashGuard.guardLock) {
+            root = CrashGuard.dataDir;
+            ver = (targetVersion != null && targetVersion.Length > 0) ? targetVersion : CrashGuard.appVersion;
+        }
+        if (root.Length == 0) { return; }
+        string bootPath = Path.Combine(Path.Combine(root, "crashes"), "boot_state.ini");
+        bool inFlight = false;
+        int crashes = 0;
+        string prevVer = "";
+        bool pending = false;
+        CrashGuard.ReadBootState(bootPath, out inFlight, out crashes, out prevVer, out pending);
+        CrashGuard.WriteBootState(bootPath, inFlight, 0, ver, true);
+    }
+
+    // 登记待纳入一键脱敏诊断包的配置文件路径（自动跳过密钥/数据库与重解析点）。
+    public static void RegisterConfigFile(string? path) {
+        if (path == null || path.Trim().Length == 0) { return; }
+        string p = path.Trim();
+        if (DiagnosticBundle.IsBlockedSecretFile(p) || File.IsReparsePoint(p)) { return; }
+        lock (CrashGuard.guardLock) {
+            List<string>? list = CrashGuard.registeredConfigs;
+            if (list == null) {
+                list = new List<string>();
+                CrashGuard.registeredConfigs = list;
+            }
+            for (int i = 0; i < list.Count; i = i + 1) {
+                if (list[i] == p) { return; }
+            }
+            if (list.Count < 16) { list.Add(p); }
+        }
+    }
+
+    // 登记待纳入一键脱敏诊断包的日志文件路径。
+    public static void RegisterLogFile(string? path) {
+        if (path == null || path.Trim().Length == 0) { return; }
+        string p = path.Trim();
+        if (DiagnosticBundle.IsBlockedSecretFile(p) || File.IsReparsePoint(p)) { return; }
+        lock (CrashGuard.guardLock) {
+            List<string>? list = CrashGuard.registeredLogs;
+            if (list == null) {
+                list = new List<string>();
+                CrashGuard.registeredLogs = list;
+            }
+            for (int i = 0; i < list.Count; i = i + 1) {
+                if (list[i] == p) { return; }
+            }
+            if (list.Count < 16) { list.Add(p); }
+        }
+    }
+
+    internal static List<string> GetBreadcrumbsSnapshot() {
+        List<string> copy = new List<string>();
+        lock (CrashGuard.guardLock) {
+            List<string>? src = CrashGuard.breadcrumbs;
+            if (src != null) {
+                for (int i = 0; i < src.Count; i = i + 1) { copy.Add(src[i]); }
+            }
+        }
+        return copy;
+    }
+
+    internal static List<string> GetRegisteredConfigsSnapshot() {
+        List<string> copy = new List<string>();
+        lock (CrashGuard.guardLock) {
+            List<string>? src = CrashGuard.registeredConfigs;
+            if (src != null) {
+                for (int i = 0; i < src.Count; i = i + 1) { copy.Add(src[i]); }
+            }
+        }
+        return copy;
+    }
+
+    internal static List<string> GetRegisteredLogsSnapshot() {
+        List<string> copy = new List<string>();
+        lock (CrashGuard.guardLock) {
+            List<string>? src = CrashGuard.registeredLogs;
+            if (src != null) {
+                for (int i = 0; i < src.Count; i = i + 1) { copy.Add(src[i]); }
+            }
+        }
+        return copy;
+    }
+
+    // 记录关键操作面包屑（同步脱敏并写入运行时信号安全输入帧槽位）。
+    public static void RecordBreadcrumb(string? category, string? detail) {
+        string cat = (category != null && category.Length > 0) ? category : "op";
+        string det = DiagnosticBundle.RedactText(detail);
+        long ts = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+        string entry = "[" + Convert.ToString(ts) + "] " + cat + ": " + det;
+        ulong seq = 0UL;
+        lock (CrashGuard.guardLock) {
+            CrashGuard.breadcrumbSeq = CrashGuard.breadcrumbSeq + 1UL;
+            seq = CrashGuard.breadcrumbSeq;
+            List<string>? list = CrashGuard.breadcrumbs;
+            if (list == null) {
+                list = new List<string>();
+                CrashGuard.breadcrumbs = list;
+            }
+            if (list.Count >= CrashGuard.MaxBreadcrumbs) {
+                List<string> shifted = new List<string>(CrashGuard.MaxBreadcrumbs);
+                for (int i = 1; i < list.Count; i = i + 1) {
+                    shifted.Add(list[i]);
+                }
+                shifted.Add(entry);
+                CrashGuard.breadcrumbs = shifted;
+            } else {
+                list.Add(entry);
+            }
+        }
+        string shortLabel = cat + ":" + det;
+        if (shortLabel.Length > 60) { shortLabel = shortLabel.Substring(0, 60); }
+        try {
+            CrashReporter.RecordInputFrame(seq, shortLabel);
+        } catch (Exception) { }
+    }
+
+    static string FormatExceptionChain(Exception? ex) {
+        if (ex == null) { return "UnknownException"; }
+        StringBuilder sb = new StringBuilder();
+        Exception? cur = ex;
+        int depth = 0;
+        while (cur != null && depth < 8) {
+            Exception step = cur;
+            if (depth > 0) { sb.Append(" ---> "); }
+            string msg = step.Message != null ? step.Message : "";
+            sb.Append(msg.Length > 0 ? msg : "Exception");
+            cur = step.InnerException;
+            depth = depth + 1;
+        }
+        return sb.ToString();
+    }
+
+    static string ReadCurrentLogTail(int maxBytes) {
+        if (!Log.IsEnabled()) { return ""; }
+        string p = Log.CurrentPath();
+        if (p.Length == 0 || !File.Exists(p) || File.IsReparsePoint(p)) { return ""; }
+        try {
+            long sz = File.GetSize64(p);
+            if (sz <= 0L) { return ""; }
+            if (sz <= (long)maxBytes) {
+                return DiagnosticBundle.RedactText(File.ReadAllText(p));
+            }
+            byte[] tail = File.ReadBytes(p, (int)(sz - (long)maxBytes), maxBytes);
+            return DiagnosticBundle.RedactText(tail.ToStr(0, tail.Length));
+        } catch (Exception) {
+            return "";
+        }
+    }
+
+    // 采样当前原生堆栈并将脱敏后的异常现场原子落盘至 crashes/crash_<ts>_<seq>.json。
+    public static string RecordException(string? category, Exception? ex, string? context = "") {
+        List<string> stack = CrashGuard.SampleStackFrames(2, 24);
+        string cDir = CrashGuard.CrashDirectory();
+        try {
+            if (!Directory.Exists(cDir)) {
+                Directory.CreateDirectoryRecursive(cDir);
+            }
+            int seq = 0;
+            string curApp = "";
+            string curVer = "";
+            lock (CrashGuard.guardLock) {
+                CrashGuard.reportSeq = CrashGuard.reportSeq + 1;
+                seq = CrashGuard.reportSeq;
+                curApp = CrashGuard.appName.Length > 0 ? CrashGuard.appName : "ZanApp";
+                curVer = CrashGuard.appVersion.Length > 0 ? CrashGuard.appVersion : "1.0.0";
+            }
+            long ts = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+            string fn = "crash_" + Convert.ToString(ts) + "_" + Convert.ToString(seq) + ".json";
+            string outPath = Path.Combine(cDir, fn);
+
+            string rawMsg = CrashGuard.FormatExceptionChain(ex);
+            JsonValue obj = JsonValue.NewObject();
+            obj.PutInt("schemaVersion", 1L);
+            obj.PutInt("timestampUnix", ts);
+            obj.PutStr("appName", curApp);
+            obj.PutStr("appVersion", curVer);
+            obj.PutStr("os", CrashGuard.OsName());
+            obj.PutStr("arch", CrashGuard.ArchName());
+            obj.PutInt("pid", (long)Environment.ProcessId);
+            obj.PutInt("threadId", Thread.CurrentId());
+            obj.PutStr("category", (category != null && category.Length > 0) ? category : "unhandled_exception");
+            obj.PutStr("message", DiagnosticBundle.RedactText(rawMsg));
+            obj.PutStr("context", DiagnosticBundle.RedactText(context));
+
+            JsonValue fArr = JsonValue.NewArray();
+            for (int i = 0; i < stack.Count; i = i + 1) {
+                fArr.Append(JsonValue.NewStr(stack[i]));
+            }
+            obj.Put("stackFrames", fArr);
+
+            JsonValue bArr = JsonValue.NewArray();
+            List<string> crumbs = CrashGuard.GetBreadcrumbsSnapshot();
+            for (int i = 0; i < crumbs.Count; i = i + 1) {
+                bArr.Append(JsonValue.NewStr(crumbs[i]));
+            }
+            obj.Put("breadcrumbs", bArr);
+
+            string logTail = CrashGuard.ReadCurrentLogTail(4096);
+            if (logTail.Length > 0) {
+                obj.PutStr("recentLogTail", logTail);
+            }
+
+            string tmp = outPath + ".tmp";
+            File.WriteAllText(tmp, obj.ToJson() + "\n");
+            File.Move(tmp, outPath, true);
+            CrashGuard.PruneOldCrashReports(cDir);
+            return outPath;
+        } catch (Exception) {
+            return "";
+        }
+    }
+
+    static void HandleUnhandledException(object sender, UnhandledExceptionEventArgs args) {
+        if (args == null) { return; }
+        string src = args.Source != null ? args.Source : "ExceptionManager";
+        string ctx = "source=" + src + " thread=" + Convert.ToString(args.ThreadId) + " req=" + Convert.ToString(args.RequestId);
+        CrashGuard.RecordException("unhandled_exception", args.Exception, ctx);
+    }
+
+    static void HandleUnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs args) {
+        if (args == null) { return; }
+        CrashGuard.RecordException("unobserved_task_exception", args.Exception, "TaskScheduler");
+    }
+
+    // 一键导出脱敏诊断包（.zip 或 .json）。
+    public static bool ExportDiagnostics(string outPath, out string err) {
+        return DiagnosticBundle.Export(outPath, out err);
+    }
+
+    // 解析显式命令行参数数组中的 --export-diagnostics <path> / --export-diagnostics=<path>。
+    public static bool TryHandleCliArgs(string[]? args, out int exitCode) {
+        exitCode = 0;
+        if (args == null || args.Length == 0) { return false; }
+        string target = "";
+        bool matched = false;
+        for (int i = 0; i < args.Length; i = i + 1) {
+            string a = args[i] != null ? args[i].Trim() : "";
+            if (a == "--export-diagnostics") {
+                matched = true;
+                if (i + 1 < args.Length && args[i + 1] != null) {
+                    target = args[i + 1].Trim();
+                }
+                break;
+            }
+            if (a.StartsWith("--export-diagnostics=")) {
+                matched = true;
+                target = a.Substring(21, a.Length - 21).Trim();
+                break;
+            }
+        }
+        if (!matched) { return false; }
+        string err = "";
+        if (target.Length == 0 || !DiagnosticBundle.Export(target, out err)) {
+            Console.ErrorWriteLine("Diagnostics export failed.");
+            exitCode = 1;
+            return true;
+        }
+        Console.WriteLine(CrashGuard.AppName() + " diagnostics exported.");
+        exitCode = 0;
+        return true;
+    }
+
+    // 自动读取进程命令行参数（无需 Main(string[] args) 签名）处理 --export-diagnostics 一键离线诊断包导出。
+    public static bool TryHandleCli(out int exitCode) {
+        exitCode = 0;
+        int n = Environment.ArgCount();
+        if (n <= 0) { return false; }
+        string[] arr = new string[n];
+        for (int i = 0; i < n; i = i + 1) {
+            string? v = Environment.ArgAt(i);
+            arr[i] = v != null ? v : "";
+        }
+        return CrashGuard.TryHandleCliArgs(arr, out exitCode);
+    }
+
+    static void DetachAndReleaseMemory() {
+        UnhandledExceptionHandler? uh = null;
+        UnobservedTaskExceptionHandler? ut = null;
+        lock (CrashGuard.guardLock) {
+            uh = CrashGuard.unhandledDelegate;
+            ut = CrashGuard.unobservedDelegate;
+            CrashGuard.unhandledDelegate = null;
+            CrashGuard.unobservedDelegate = null;
+            CrashGuard.breadcrumbs = null;
+            CrashGuard.registeredConfigs = null;
+            CrashGuard.registeredLogs = null;
+            CrashGuard.appName = "";
+            CrashGuard.appVersion = "1.0.0";
+            CrashGuard.dataDir = "";
+            CrashGuard.installed = false;
+        }
+        if (uh != null) { ExceptionManager.RemoveUnhandled(uh); }
+        if (ut != null) { TaskScheduler.RemoveUnobservedTaskException(ut); }
+    }
+
+    // 正常退出清理：标记本次运行健康结束，解绑全局异常钩子并清空静态堆对象以保障 --check-leaks 零泄漏。
+    public static void Shutdown() {
+        CrashGuard.MarkHealthy();
+        CrashGuard.DetachAndReleaseMemory();
+    }
+
+    // 仅供自动化回归测试模拟进程非正常崩溃中断（保留 boot_state.ini 中的 in_flight=1，但释放进程内静态内存防止泄漏误报）。
+    public static void SimulateAbnormalExitForTest() {
+        CrashGuard.DetachAndReleaseMemory();
+    }
+}
