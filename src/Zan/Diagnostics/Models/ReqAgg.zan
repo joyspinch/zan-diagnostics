@@ -2,7 +2,7 @@ using System;
 
 namespace Zan.Diagnostics;
 
-public class ReqAgg {
+internal class ReqAgg {
     public string method;  // "GET"
     // 路由模式（"/user/{id}"）或资源路径。
     public string path;  // route pattern ("/user/{id}") or asset path

@@ -3,7 +3,7 @@ using System;
 namespace Zan.Diagnostics;
 
 // 单次慢操作采样记录（含操作描述与微秒耗时）。
-public class SlowEntry {
+internal class SlowEntry {
     public string text;
     public long us;
 

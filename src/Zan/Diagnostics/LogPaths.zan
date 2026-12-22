@@ -8,7 +8,7 @@ namespace Zan.Diagnostics;
 // 这里只有**一份**实现：`Log` 的同名公开成员全部转调到这里，
 // 文件 sink 也用同一套展开/滚动规则——同一件事不能有两套算法
 // （否则日志文件名与滚动行为会在两处漂移）。
-public class LogPaths {
+internal class LogPaths {
     // 平台路径分隔符。
     public static string Sep() {
         #if WINDOWS

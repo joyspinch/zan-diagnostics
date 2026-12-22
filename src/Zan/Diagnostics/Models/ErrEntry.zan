@@ -3,7 +3,7 @@ using System;
 namespace Zan.Diagnostics;
 
 // 服务端异常记录项（时间戳、请求路径与异常描述）。
-public class ErrEntry {
+internal class ErrEntry {
     public long ts;
     public string origin;
     public string detail;

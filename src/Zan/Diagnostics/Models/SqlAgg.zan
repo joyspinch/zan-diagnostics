@@ -3,7 +3,7 @@ using System;
 namespace Zan.Diagnostics;
 
 // 慢 SQL 排行榜聚合统计项（规范化 SQL 语句、总次数、最大/平均耗时）。
-public class SqlAgg {
+internal class SqlAgg {
     public string sql;  // normalized statement
     public long count;  // times executed
     public long totalUs;  // summed elapsed microseconds across executions
