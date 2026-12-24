@@ -88,12 +88,12 @@ public static class DiagnosticBundle {
         if (text.IndexOf("@") < 0) { return text; }
         StringBuilder sb = new StringBuilder();
         int i = 0;
+        int pos = 0;
         int n = text.Length;
         while (i < n) {
             if ((text[i] & 255) == 64) {
-                string curOut = sb.ToString();
-                int left = curOut.Length;
-                while (left > 0 && DiagnosticBundle.IsEmailChar(curOut[left - 1] & 255)) {
+                int left = i;
+                while (left > pos && DiagnosticBundle.IsEmailChar(text[left - 1] & 255)) {
                     left = left - 1;
                 }
                 int right = i + 1;
@@ -102,18 +102,18 @@ public static class DiagnosticBundle {
                     if ((text[right] & 255) == 46) { hasDot = true; }
                     right = right + 1;
                 }
-                if (left < curOut.Length && right > i + 2 && hasDot) {
-                    string keep = curOut.Substring(0, left);
-                    sb = new StringBuilder();
-                    sb.Append(keep);
+                if (left < i && right > i + 2 && hasDot) {
+                    if (left > pos) { sb.Append(text.Substring(pos, left - pos)); }
                     sb.Append("<redacted-email>");
+                    pos = right;
                     i = right;
                     continue;
                 }
             }
-            sb.Append(text.Substring(i, 1));
             i = i + 1;
         }
+        if (pos == 0) { return text; }
+        if (pos < n) { sb.Append(text.Substring(pos, n - pos)); }
         return sb.ToString();
     }
 
