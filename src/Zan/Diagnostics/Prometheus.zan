@@ -246,13 +246,14 @@ public class Prometheus {
 
         // 零分配快路径 1：无标签且已注册。
         if (lkCount == 0) {
-            if (this.idx.ContainsKey(rawName)) {
-                return this.idx[rawName];
+            Sample hit = null;
+            if (this.idx.TryGetValue(rawName, out hit)) {
+                return hit;
             }
         } else if (labelKeys != null) {
             // 零分配快路径 2：侵入式链表 + 扁平标量字段比对（循环内零 List<T> 调用）。
-            if (this.familyHead.ContainsKey(rawName)) {
-                Sample head = this.familyHead[rawName];
+            Sample head = null;
+            if (this.familyHead.TryGetValue(rawName, out head)) {
                 int fc = 0;
                 if (this.familyCount.TryGetValue(rawName, out fc) && fc <= 16) {
                     if (lkCount == 1) {
@@ -610,8 +611,9 @@ public class Prometheus {
                     pos = Prometheus.AppendStr(ref buf, ref bp, pos, hdr);
                 }
                 Sample? s = null;
-                if (this.familyHead.ContainsKey(fname)) {
-                    s = this.familyHead[fname];
+                Sample famHead = null;
+                if (this.familyHead.TryGetValue(fname, out famHead)) {
+                    s = famHead;
                 }
                 while (s != null) {
                     Sample cur = s;

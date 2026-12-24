@@ -115,8 +115,9 @@ internal class MetricsShard {
         ReqAgg? a = null;
         if (slot >= 0) {
             if (slot >= reqAggCap) { return; }
-            if (this.routeSlots.ContainsKey(slot)) {
-                a = this.routeSlots[slot];
+            ReqAgg slotHit = null;
+            if (this.routeSlots.TryGetValue(slot, out slotHit)) {
+                a = slotHit;
             } else {
                 ReqAgg created = new ReqAgg(method, path);
                 this.routeSlots[slot] = created;
@@ -125,8 +126,9 @@ internal class MetricsShard {
             }
         } else {
             string key = method + " " + path;
-            if (this.reqIdx.ContainsKey(key)) {
-                a = this.reqIdx[key];
+            ReqAgg reqHit = null;
+            if (this.reqIdx.TryGetValue(key, out reqHit)) {
+                a = reqHit;
             } else {
                 if (this.reqAgg.Count >= reqAggCap) { return; }
                 ReqAgg created = new ReqAgg(method, path);
@@ -159,8 +161,9 @@ internal class MetricsShard {
         this.sQueryUs[idx] = this.sQueryUs[idx] + us;
 
         SqlAgg? a = null;
-        if (this.sqlIdx.ContainsKey(norm)) {
-            a = this.sqlIdx[norm];
+        SqlAgg sqlHit = null;
+        if (this.sqlIdx.TryGetValue(norm, out sqlHit)) {
+            a = sqlHit;
         } else if (this.sqlAgg.Count < sqlAggCap) {
             SqlAgg created = new SqlAgg(norm);
             this.sqlAgg.Add(created);
