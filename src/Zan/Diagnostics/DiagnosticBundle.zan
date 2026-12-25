@@ -252,7 +252,7 @@ public static class DiagnosticBundle {
                 if (sep < 0 || (colon > 0 && colon < sep)) { sep = colon; }
                 if (sep > 0) {
                     string k = rawLine.Substring(0, sep).Trim();
-                    string sepCh = rawLine.Substring(sep, 1);
+                    string sepCh = (rawLine[sep] & 255) == 61 ? "=" : ":";
                     string v = rawLine.Substring(sep + 1, rawLine.Length - sep - 1).Trim();
                     string cleanKey = k.Replace("\"", "").Replace("'", "");
                     if (DiagnosticBundle.IsSensitiveKey(cleanKey)) {
