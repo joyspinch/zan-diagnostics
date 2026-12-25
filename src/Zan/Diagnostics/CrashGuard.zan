@@ -237,7 +237,7 @@ public static class CrashGuard {
                 else if (k == "last_version") { lastVer = v; }
                 else if (k == "pending_update_verify") { pendingVerify = (v == "1" || v == "true"); }
             }
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
     }
 
     static void WriteBootState(string path, bool inFlight, int crashes, string lastVer, bool pendingVerify) {
@@ -254,7 +254,7 @@ public static class CrashGuard {
             string tmp = path + ".tmp";
             File.WriteAllText(tmp, sb.ToString());
             File.Move(tmp, path, true);
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
     }
 
     static void PruneOldCrashReports(string cDir) {
@@ -274,10 +274,10 @@ public static class CrashGuard {
             for (int i = 0; i < drop; i = i + 1) {
                 string p = Path.Combine(cDir, reports[i]);
                 if (File.Exists(p)) {
-                    try { File.Delete(p); } catch (Exception) { }
+                    try { File.Delete(p); } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
                 }
             }
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
     }
 
     static string HarvestPriorNativeCrash(string cDir, string curAppName, string curVersion) {
@@ -298,7 +298,7 @@ public static class CrashGuard {
                     CrashGuard.PruneOldCrashReports(cDir);
                     recovered = outPath;
                 }
-            } catch (Exception) { }
+            } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
         }
         if (File.Exists(rawLog) && !File.IsReparsePoint(rawLog)) {
             try {
@@ -322,7 +322,7 @@ public static class CrashGuard {
                     CrashGuard.PruneOldCrashReports(cDir);
                     recovered = outPath2;
                 }
-            } catch (Exception) { }
+            } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
         }
         return recovered;
     }
@@ -339,13 +339,13 @@ public static class CrashGuard {
             if (!Directory.Exists(cDir)) {
                 Directory.CreateDirectoryRecursive(cDir);
             }
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
 
         string recoveredPath = CrashGuard.HarvestPriorNativeCrash(cDir, cleanName, cleanVer);
         string nativeTarget = Path.Combine(cDir, "last_native_crash.json");
         try {
             Environment.SetEnvironmentVariable("ZAN_CRASH_JSON", nativeTarget);
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
 
         string bootPath = Path.Combine(cDir, "boot_state.ini");
         bool prevInFlight = false;
@@ -533,7 +533,7 @@ public static class CrashGuard {
         if (shortLabel.Length > 60) { shortLabel = shortLabel.Substring(0, 60); }
         try {
             CrashReporter.RecordInputFrame(seq, shortLabel);
-        } catch (Exception) { }
+        } catch (Exception catchEx) { Console.ErrorWriteLine("[CrashGuard] " + catchEx.Message); }
     }
 
     static string FormatExceptionChain(Exception? ex) {

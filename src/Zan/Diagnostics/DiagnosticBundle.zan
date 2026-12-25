@@ -204,7 +204,9 @@ public static class DiagnosticBundle {
                 try {
                     JsonValue nested = JsonValue.Parse(trimmed);
                     return JsonValue.NewStr(DiagnosticBundle.RedactJsonValue(nested, depth + 1).ToJson());
-                } catch (Exception) { }
+                } catch (Exception) {
+                    return JsonValue.NewStr(DiagnosticBundle.RedactText(sv));
+                }
             }
             return JsonValue.NewStr(DiagnosticBundle.RedactText(sv));
         }
@@ -455,7 +457,7 @@ public static class DiagnosticBundle {
                         }
                     }
                 }
-            } catch (Exception) { }
+            } catch (Exception catchEx) { Console.ErrorWriteLine("[DiagnosticBundle] " + catchEx.Message); }
         }
 
         List<string> regConfigs = CrashGuard.GetRegisteredConfigsSnapshot();
@@ -471,7 +473,7 @@ public static class DiagnosticBundle {
                 string entryName = DiagnosticBundle.SafeEntryFileName(cp, configNames.Count);
                 configNames.Add(entryName);
                 configBodies.Add(DiagnosticBundle.RedactConfigText(entryName, raw));
-            } catch (Exception) { }
+            } catch (Exception catchEx) { Console.ErrorWriteLine("[DiagnosticBundle] " + catchEx.Message); }
         }
 
         List<string> regLogs = CrashGuard.GetRegisteredLogsSnapshot();
@@ -543,9 +545,9 @@ public static class DiagnosticBundle {
             return true;
         } catch (Exception) {
             if (zw != null) {
-                try { zw.Abort(); } catch (Exception) { }
+                try { zw.Abort(); } catch (Exception catchEx) { Console.ErrorWriteLine("[DiagnosticBundle] " + catchEx.Message); }
             } else if (File.Exists(tmpPath)) {
-                try { File.Delete(tmpPath); } catch (Exception) { }
+                try { File.Delete(tmpPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[DiagnosticBundle] " + catchEx.Message); }
             }
             err = "导出 ZIP 脱敏诊断包失败";
             return false;
@@ -609,7 +611,7 @@ public static class DiagnosticBundle {
             return true;
         } catch (Exception) {
             if (File.Exists(tmpPath)) {
-                try { File.Delete(tmpPath); } catch (Exception) { }
+                try { File.Delete(tmpPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[DiagnosticBundle] " + catchEx.Message); }
             }
             err = "导出 JSON 脱敏诊断包失败";
             return false;
