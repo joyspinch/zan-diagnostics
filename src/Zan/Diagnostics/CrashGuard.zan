@@ -8,15 +8,6 @@ using Zan.Json;
 
 namespace Zan.Diagnostics;
 
-// 启动哨兵快照：记录连续未正常退出次数、安全模式建议、更新验证回滚信号与上次硬崩溃回收状态。
-public class CrashBootStatus {
-    public int consecutiveCrashes = 0;
-    public bool enterSafeMode = false;
-    public bool needsUpdateRollback = false;
-    public bool recoveredNativeCrash = false;
-    public string lastVersion = "";
-    public string recoveredReportPath = "";
-}
 
 // 跨应用商业桌面端崩溃守护底座：未捕获同步/异步异常与原生崩溃堆栈采样、启动安全模式哨兵、面包屑追踪与一键脱敏诊断包导出。
 public static class CrashGuard {

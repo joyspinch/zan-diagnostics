@@ -1,0 +1,18 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+using Zan.Json;
+namespace Zan.Diagnostics;
+
+// 启动哨兵快照：记录连续未正常退出次数、安全模式建议、更新验证回滚信号与上次硬崩溃回收状态。
+public class CrashBootStatus {
+    public int consecutiveCrashes = 0;
+    public bool enterSafeMode = false;
+    public bool needsUpdateRollback = false;
+    public bool recoveredNativeCrash = false;
+    public string lastVersion = "";
+    public string recoveredReportPath = "";
+}
