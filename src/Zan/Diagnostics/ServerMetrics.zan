@@ -854,13 +854,14 @@ public class ServerMetrics {
 
         int lastCpu = 0 - 1;
         long lastRss = 0 - 1;
-        StringBuilder sb = new StringBuilder();
-        sb.Append("{\"step_ms\":1000,\"count\":");
-        sb.Append(Convert.ToString(want));
-        sb.Append(",\"points\":[");
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("step_ms", 1000L);
+        w.WriteProperty("count", (long)want);
+        w.WritePropertyName("points");
+        w.WriteStartArray();
         for (int k = 0; k < want; k = k + 1) {
             long sec = from + (long)k;
-            if (k > 0) { sb.Append(","); }
             long req = 0;
             long err = 0;
             long avg = 0;
@@ -879,30 +880,22 @@ public class ServerMetrics {
                 if (mCpu[k] >= 0) { lastCpu = mCpu[k]; }
                 if (mRss[k] >= 0) { lastRss = mRss[k]; }
             }
-            sb.Append("{\"t\":");
-            sb.Append(Convert.ToString(sec - now));  // seconds ago, 0 = now
-            sb.Append(",\"req\":");
-            sb.Append(Convert.ToString(req));
-            sb.Append(",\"err\":");
-            sb.Append(Convert.ToString(err));
-            sb.Append(",\"avg_us\":");
-            sb.Append(Convert.ToString(avg));
-            sb.Append(",\"p95_us\":");
-            sb.Append(Convert.ToString(p95));
-            sb.Append(",\"max_us\":");
-            sb.Append(Convert.ToString(max));
-            sb.Append(",\"queries\":");
-            sb.Append(Convert.ToString(q));
-            sb.Append(",\"query_avg_us\":");
-            sb.Append(Convert.ToString(qavg));
-            sb.Append(",\"cpu_percent\":");
-            sb.Append(Convert.ToString(lastCpu));
-            sb.Append(",\"mem_rss_bytes\":");
-            sb.Append(Convert.ToString(lastRss));
-            sb.Append("}");
+            w.WriteStartObject();
+            w.WriteProperty("t", sec - now);  // seconds ago, 0 = now
+            w.WriteProperty("req", req);
+            w.WriteProperty("err", err);
+            w.WriteProperty("avg_us", avg);
+            w.WriteProperty("p95_us", p95);
+            w.WriteProperty("max_us", max);
+            w.WriteProperty("queries", q);
+            w.WriteProperty("query_avg_us", qavg);
+            w.WriteProperty("cpu_percent", (long)lastCpu);
+            w.WriteProperty("mem_rss_bytes", lastRss);
+            w.WriteEndObject();
         }
-        sb.Append("]}");
-        return sb.ToString();
+        w.WriteEndArray();
+        w.WriteEndObject();
+        return w.ToString();
     }
 
     static int CpuWindowMs = 200;
