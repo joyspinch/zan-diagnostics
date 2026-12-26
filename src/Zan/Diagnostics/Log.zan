@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Collections.Generic;
+using System.Threading;
 
 using System.Diagnostics;
 namespace Zan.Diagnostics;
@@ -27,10 +28,27 @@ public class Log {
 
     static FileLogSink fileSink;
     static ConsoleLogSink consoleSink;
+    private static long minLevelAtomic = 2;
+    private static long formatAtomic = 0;
+    private static long enabledAtomic = 0;
+    private static long fileSinkReady = 0;
+    private static long consoleSinkReady = 0;
 
-    public static void SetFormat(int fmt) { lock (Log.sinkLock) { Log.format = fmt; } }
-    public static int Format() { lock (Log.sinkLock) { return Log.format; } }
-    public static void SetMinLevel(int level) { lock (Log.sinkLock) { Log.minLevel = level; } }
+    public static void SetFormat(int fmt) {
+        lock (Log.sinkLock) {
+            Log.format = fmt;
+            Atomic.Store(ref Log.formatAtomic, (long)fmt, MemoryOrder.Release);
+        }
+    }
+    public static int Format() {
+        return (int)Atomic.Load(ref Log.formatAtomic, MemoryOrder.Acquire);
+    }
+    public static void SetMinLevel(int level) {
+        lock (Log.sinkLock) {
+            Log.minLevel = level;
+            Atomic.Store(ref Log.minLevelAtomic, (long)level, MemoryOrder.Release);
+        }
+    }
 
     public static void Configure(string dir, string pattern, int minLevel) {
         string safeDir = dir != null ? dir : "";
@@ -42,10 +60,14 @@ public class Log {
             if (pattern != null && pattern.Length > 0) { Log.pattern = pattern; }
             Log.minLevel = minLevel;
             Log.enabled = true;
+            Atomic.Store(ref Log.minLevelAtomic, (long)minLevel, MemoryOrder.Release);
+            Atomic.Store(ref Log.enabledAtomic, 1, MemoryOrder.Release);
         }
     }
 
-    public static bool IsEnabled() { lock (Log.sinkLock) { return Log.enabled; } }
+    public static bool IsEnabled() {
+        return Atomic.Load(ref Log.enabledAtomic, MemoryOrder.Acquire) != 0;
+    }
     public static void MaxFileSize(long bytes) { lock (Log.sinkLock) { Log.maxBytes = bytes; } }
     public static void EchoToConsole(bool on) { lock (Log.sinkLock) { Log.toConsole = on; } }
     public static string CurrentPath() {
@@ -64,9 +86,7 @@ public class Log {
 
     // 日志为诊断旁路，文件写入失败绝不向上抛（失败时清 lastPath 并降级控制台）。
     public static void Write(int level, string msg) {
-        int minLvl = 0;
-        lock (Log.sinkLock) { minLvl = Log.minLevel; }
-        if (level < minLvl) { return; }
+        if (level < (int)Atomic.Load(ref Log.minLevelAtomic, MemoryOrder.Acquire)) { return; }
         LogEvent e = new LogEvent(level, "", msg);
         Activity act = Activity.Current;
         if (act != null) {
@@ -126,16 +146,26 @@ public class Log {
     public static string Replace(string text, string from, string to) { return LogPaths.Replace(text, from, to); }
 
     static FileLogSink FileSink() {
+        if (Atomic.Load(ref Log.fileSinkReady, MemoryOrder.Acquire) != 0) {
+            return Log.fileSink;
+        }
         lock (Log.sinkLock) {
-            if (Log.fileSink == null) { Log.fileSink = new FileLogSink(); }
+            if (Log.fileSink == null) {
+                Log.fileSink = new FileLogSink();
+                Atomic.Store(ref Log.fileSinkReady, 1, MemoryOrder.Release);
+            }
             return Log.fileSink;
         }
     }
 
     static ConsoleLogSink ConsoleSink() {
+        if (Atomic.Load(ref Log.consoleSinkReady, MemoryOrder.Acquire) != 0) {
+            return Log.consoleSink;
+        }
         lock (Log.sinkLock) {
             if (Log.consoleSink == null) {
                 Log.consoleSink = new ConsoleLogSink(Log.format);
+                Atomic.Store(ref Log.consoleSinkReady, 1, MemoryOrder.Release);
             }
             return Log.consoleSink;
         }

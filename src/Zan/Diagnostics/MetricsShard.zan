@@ -8,8 +8,20 @@ namespace Zan.Diagnostics;
 
 // 分片指标桶：每线程哈希到独立分片，消除多核请求/查询热路径上的全局锁争用。
 internal class MetricsShard {
-    public AtomicInt concurrent;
-    public AtomicInt concurrentPeak;
+    // 128B 缓存行隔离：并发原子计数与分片自旋锁分处独立缓存行，消除核间伪共享。
+    long concVal;
+    long concPeakVal;
+    long padC0; long padC1; long padC2; long padC3;
+    long padC4; long padC5; long padC6; long padC7;
+    long padC8; long padC9; long padC10; long padC11;
+    long padC12; long padC13;
+
+    int spinLock;
+    long padL0; long padL1; long padL2; long padL3;
+    long padL4; long padL5; long padL6; long padL7;
+    long padL8; long padL9; long padL10; long padL11;
+    long padL12; long padL13; long padL14;
+
     public int reqCount;
     public int reqErrors;
     public int reqFailed;
@@ -26,7 +38,7 @@ internal class MetricsShard {
     public List<SlowEntry> slowQueries;
     public int slowQueryWrite;
 
-    public Dictionary<int, ReqAgg> routeSlots;
+    public ReqAgg[] routeSlots;
     public List<ReqAgg> reqAgg;
     public Dictionary<string, ReqAgg> reqIdx;
     public List<SqlAgg> sqlAgg;
@@ -43,8 +55,9 @@ internal class MetricsShard {
     public int[] sHist;
 
     public MetricsShard(int seriesCap) {
-        this.concurrent = new AtomicInt(0);
-        this.concurrentPeak = new AtomicInt(0);
+        this.concVal = 0;
+        this.concPeakVal = 0;
+        this.spinLock = 0;
         this.reqCount = 0;
         this.reqErrors = 0;
         this.reqFailed = 0;
@@ -59,7 +72,7 @@ internal class MetricsShard {
         this.queryMaxUs = 0;
         this.slowQueries = new List<SlowEntry>();
         this.slowQueryWrite = 0;
-        this.routeSlots = new Dictionary<int, ReqAgg>();
+        this.routeSlots = null;
         this.reqAgg = new List<ReqAgg>();
         this.reqIdx = new Dictionary<string, ReqAgg>();
         this.sqlAgg = new List<SqlAgg>();
@@ -74,6 +87,60 @@ internal class MetricsShard {
         this.sQueryUs = new long[seriesCap];
         this.sHist = new int[seriesCap * ServerMetrics.HIST_BINS];
         for (int i = 0; i < seriesCap; i = i + 1) { this.sSec[i] = 0 - 1; }
+    }
+
+    [AlwaysInline]
+    public void Acquire() {
+        if (Atomic.CompareExchangeBool(ref this.spinLock, 0, 1, MemoryOrder.Acquire, MemoryOrder.Relaxed)) {
+            return;
+        }
+        this.AcquireContended();
+    }
+
+    [NoInline]
+    private void AcquireContended() {
+        int spins = 0;
+        while (true) {
+            while (Atomic.Load(ref this.spinLock, MemoryOrder.Relaxed) != 0) {
+                Atomic.Pause();
+                spins = spins + 1;
+                if (spins >= 64) {
+                    Thread.Sleep(0);
+                    spins = 0;
+                }
+            }
+            if (Atomic.CompareExchangeBool(ref this.spinLock, 0, 1, MemoryOrder.Acquire, MemoryOrder.Relaxed)) {
+                return;
+            }
+        }
+    }
+
+    [AlwaysInline]
+    public void Release() {
+        Atomic.Store(ref this.spinLock, 0, MemoryOrder.Release);
+    }
+
+    [AlwaysInline]
+    public void Enter() {
+        long cur = Atomic.FetchAdd(ref this.concVal, 1, MemoryOrder.AcqRel) + 1;
+        long peak = Atomic.Load(ref this.concPeakVal, MemoryOrder.Relaxed);
+        while (cur > peak) {
+            long prev = Atomic.CompareExchange(ref this.concPeakVal, peak, cur, MemoryOrder.AcqRel, MemoryOrder.Relaxed);
+            if (prev == peak) { break; }
+            peak = prev;
+        }
+    }
+
+    public void Leave() {
+        long _rem = Atomic.FetchAdd(ref this.concVal, 0 - 1, MemoryOrder.AcqRel);
+    }
+
+    public long LoadConcurrent() {
+        return Atomic.Load(ref this.concVal, MemoryOrder.Acquire);
+    }
+
+    public long LoadPeak() {
+        return Atomic.Load(ref this.concPeakVal, MemoryOrder.Acquire);
     }
 
     public int SeriesSlot(long sec) {
@@ -115,9 +182,20 @@ internal class MetricsShard {
         ReqAgg? a = null;
         if (slot >= 0) {
             if (slot >= reqAggCap) { return; }
-            if (this.routeSlots.ContainsKey(slot)) {
-                a = this.routeSlots[slot];
-            } else {
+            if (this.routeSlots == null || slot >= this.routeSlots.Length) {
+                int newLen = reqAggCap;
+                ReqAgg[] next = new ReqAgg[newLen];
+                if (this.routeSlots != null) {
+                    int oldLen = this.routeSlots.Length;
+                    int copyLen = oldLen < newLen ? oldLen : newLen;
+                    for (int k = 0; k < copyLen; k = k + 1) {
+                        next[k] = this.routeSlots[k];
+                    }
+                }
+                this.routeSlots = next;
+            }
+            a = this.routeSlots[slot];
+            if (a == null) {
                 ReqAgg created = new ReqAgg(method, path);
                 this.routeSlots[slot] = created;
                 this.AddAgg(created);

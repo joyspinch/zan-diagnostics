@@ -29,6 +29,7 @@ public class ServerMetrics {
     string errLogPath;  // append-only sink ("" disables the file)
     // 调试模式下错误同时回显到 stdout。
     bool errDebug;  // also echo to stdout (debug mode only)
+    long errDebugAtomic;
 
     long startMillis;
     long lastWallMs;  // for CPU% delta sampling
@@ -44,7 +45,7 @@ public class ServerMetrics {
     long[] sRss;  // resident bytes at that second (-1 unknown)
     long seriesLastWall;
     long seriesLastCpu;  // from the snapshot's own delta state
-    AtomicInt lastSampledSec;
+    long lastSampledSecVal;
     object sampleLock;
     object snapshotLock;
     object errFileLock;
@@ -73,6 +74,7 @@ public class ServerMetrics {
         this.errFileLock = new object();
         this.errLogPath = "logs/error.log";
         this.errDebug = false;
+        this.errDebugAtomic = 0;
         this.startMillis = ServerMetrics.MonoMillis();
         this.lastWallMs = this.startMillis;
         this.lastCpuMs = 0;
@@ -94,7 +96,7 @@ public class ServerMetrics {
         }
         this.seriesLastWall = this.startMillis;
         this.seriesLastCpu = 0;
-        this.lastSampledSec = new AtomicInt(0 - 1);
+        this.lastSampledSecVal = 0 - 1;
         this.sampleLock = new object();
         this.snapshotLock = new object();
         this.concurrent = new AtomicInt(0);
@@ -119,20 +121,13 @@ public class ServerMetrics {
     // 既消除多核全局原子争用，又保证协程跨线程迁移时加减严格配对不漂移。
     public int EnterShard() {
         int idx = this.ShardIndex();
-        MetricsShard shard = this.shards[idx];
-        long cur = shard.concurrent.Increment();
-        long peak = shard.concurrentPeak.Load();
-        while (cur > peak) {
-            long prev = shard.concurrentPeak.CompareExchange(peak, cur);
-            if (prev == peak) { break; }
-            peak = prev;
-        }
+        this.shards[idx].Enter();
         return idx;
     }
 
     public void LeaveShard(int shardIdx) {
         if (shardIdx < 0 || shardIdx >= ServerMetrics.SHARD_COUNT) { return; }
-        long _rem = this.shards[shardIdx].concurrent.Decrement();
+        this.shards[shardIdx].Leave();
     }
 
     public void Entered() {
@@ -210,9 +205,9 @@ public class ServerMetrics {
 
     private void SampleSeriesSecondIfNeeded(long sec) {
         if (sec < 0) { sec = 0; }
-        long prev = this.lastSampledSec.Load();
+        long prev = Atomic.Load(ref this.lastSampledSecVal, MemoryOrder.Relaxed);
         if (prev == sec) { return; }
-        if (this.lastSampledSec.CompareExchange(prev, sec) != prev) { return; }
+        if (Atomic.CompareExchange(ref this.lastSampledSecVal, prev, sec, MemoryOrder.AcqRel, MemoryOrder.Relaxed) != prev) { return; }
         int idx = (int)(sec % (long)this.seriesCap);
         long rss = ServerMetrics.MemoryRssBytes();
         long cpuMs = ServerMetrics.CpuMillis();
@@ -237,11 +232,18 @@ public class ServerMetrics {
     }
 
     static ServerMetrics inst;
+    private static long instReady = 0;
     private static object instLock = new object();
-    // 进程级共享单例；首次调用时构造，此后所有请求共用一份。
+    // 进程级共享单例；首次调用时构造，此后所有请求无锁直返。
     public static ServerMetrics Global() {
+        if (Atomic.Load(ref ServerMetrics.instReady, MemoryOrder.Acquire) != 0) {
+            return ServerMetrics.inst;
+        }
         lock (ServerMetrics.instLock) {
-            if (ServerMetrics.inst == null) { ServerMetrics.inst = new ServerMetrics(); }
+            if (ServerMetrics.inst == null) {
+                ServerMetrics.inst = new ServerMetrics();
+                Atomic.Store(ref ServerMetrics.instReady, 1, MemoryOrder.Release);
+            }
             return ServerMetrics.inst;
         }
     }
@@ -257,6 +259,7 @@ public class ServerMetrics {
         lock (this.errLock) {
             this.errLogPath = safePath;
             this.errDebug = debugConsole;
+            Atomic.Store(ref this.errDebugAtomic, debugConsole ? 1 : 0, MemoryOrder.Release);
         }
         if (safePath.Length > 0) {
             Log.EnsureDirFor(Log.Expand(safePath, DateTime.Now()));
@@ -265,12 +268,15 @@ public class ServerMetrics {
     }
     // 打开/关闭错误同时回显到 stdout；返回自身以便链式配置。
     public ServerMetrics DebugConsole(bool on) {
-        lock (this.errLock) { this.errDebug = on; }
+        lock (this.errLock) {
+            this.errDebug = on;
+            Atomic.Store(ref this.errDebugAtomic, on ? 1 : 0, MemoryOrder.Release);
+        }
         return this;
     }
     // 当前是否把错误回显到 stdout。
     public bool DebugConsoleOn() {
-        lock (this.errLock) { return this.errDebug; }
+        return Atomic.Load(ref this.errDebugAtomic, MemoryOrder.Acquire) != 0;
     }
 
     // 向错误日志追加一行并在 close 时落盘，进程随即崩溃记录也能存活。
@@ -411,12 +417,15 @@ public class ServerMetrics {
     public void RecordRouteAt(int slot, string method, string pattern, int status, long us, long sec) {
         this.SampleSeriesSecondIfNeeded(sec);
         MetricsShard shard = this.Shard();
-        lock (shard) {
+        shard.Acquire();
+        try {
             shard.CountRequest(sec, status, us);
             shard.FoldEndpoint(slot, method, pattern, us, status, this.reqAggCap);
             if (us >= (long)this.slowReqMs * 1000) {
                 shard.RecordSlowReq(method + " " + pattern + " -> " + Convert.ToString(status), us, this.ringCap);
             }
+        } finally {
+            shard.Release();
         }
     }
 
@@ -427,9 +436,12 @@ public class ServerMetrics {
     public void RecordUnmatchedAt(int status, long us, long sec) {
         this.SampleSeriesSecondIfNeeded(sec);
         MetricsShard shard = this.Shard();
-        lock (shard) {
+        shard.Acquire();
+        try {
             shard.reqUnmatched = shard.reqUnmatched + 1;
             shard.CountRequest(sec, status, us);
+        } finally {
+            shard.Release();
         }
     }
 
@@ -439,12 +451,15 @@ public class ServerMetrics {
         long sec = ServerMetrics.MonoMillis() / 1000;
         this.SampleSeriesSecondIfNeeded(sec);
         MetricsShard shard = this.Shard();
-        lock (shard) {
+        shard.Acquire();
+        try {
             shard.CountRequest(sec, status, us);
             shard.FoldEndpoint(0 - 1, method, folded, us, status, this.reqAggCap);
             if (us >= (long)this.slowReqMs * 1000) {
                 shard.RecordSlowReq(method + " " + path + " -> " + Convert.ToString(status), us, this.ringCap);
             }
+        } finally {
+            shard.Release();
         }
     }
 
@@ -519,8 +534,11 @@ public class ServerMetrics {
         long sec = ServerMetrics.MonoMicros() / 1000000;
         this.SampleSeriesSecondIfNeeded(sec);
         MetricsShard shard = this.Shard();
-        lock (shard) {
+        shard.Acquire();
+        try {
             shard.RecordQuery(sec, norm, us, this.sqlAggCap, this.slowQueryMs, this.ringCap);
+        } finally {
+            shard.Release();
         }
     }
 
@@ -650,7 +668,8 @@ public class ServerMetrics {
         Dictionary<string, SqlAgg> merged = new Dictionary<string, SqlAgg>();
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            lock (shard) {
+            shard.Acquire();
+            try {
                 for (int k = 0; k < shard.sqlAgg.Count; k = k + 1) {
                     SqlAgg src = shard.sqlAgg[k];
                     SqlAgg dst;
@@ -665,6 +684,8 @@ public class ServerMetrics {
                     dst.totalUs = dst.totalUs + src.totalUs;
                     if (src.maxUs > dst.maxUs) { dst.maxUs = src.maxUs; }
                 }
+            } finally {
+                shard.Release();
             }
         }
         while (outp.Count() < limit && pool.Count > 0) {
@@ -691,7 +712,8 @@ public class ServerMetrics {
         Dictionary<string, ReqAgg> merged = new Dictionary<string, ReqAgg>();
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            lock (shard) {
+            shard.Acquire();
+            try {
                 for (int k = 0; k < shard.reqAgg.Count; k = k + 1) {
                     ReqAgg src = shard.reqAgg[k];
                     ReqAgg dst;
@@ -709,6 +731,8 @@ public class ServerMetrics {
                     dst.failed = dst.failed + src.failed;
                     dst.rejected = dst.rejected + src.rejected;
                 }
+            } finally {
+                shard.Release();
             }
         }
         while (outp.Count() < limit && pool.Count > 0) {
@@ -739,13 +763,16 @@ public class ServerMetrics {
         JsonValue outp = JsonValue.NewArray();
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            lock (shard) {
+            shard.Acquire();
+            try {
                 foreach (SlowEntry e in shard.slowReqs) {
                     JsonValue o = JsonValue.NewObject();
                     o.Put("req", ServerMetrics.DocStr(e.text));
                     o.Put("us", ServerMetrics.DocNum(e.us));
                     outp.Append(o);
                 }
+            } finally {
+                shard.Release();
             }
         }
         return outp;
@@ -756,13 +783,16 @@ public class ServerMetrics {
         JsonValue outp = JsonValue.NewArray();
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            lock (shard) {
+            shard.Acquire();
+            try {
                 foreach (SlowEntry e in shard.slowQueries) {
                     JsonValue o = JsonValue.NewObject();
                     o.Put("sql", ServerMetrics.DocStr(e.text));
                     o.Put("us", ServerMetrics.DocNum(e.us));
                     outp.Append(o);
                 }
+            } finally {
+                shard.Release();
             }
         }
         return outp;
@@ -819,7 +849,8 @@ public class ServerMetrics {
 
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            lock (shard) {
+            shard.Acquire();
+            try {
                 for (int k = 0; k < want; k = k + 1) {
                     long sec = from + (long)k;
                     int idx = (int)(sec % (long)this.seriesCap);
@@ -838,6 +869,8 @@ public class ServerMetrics {
                         }
                     }
                 }
+            } finally {
+                shard.Release();
             }
         }
 
@@ -944,9 +977,10 @@ public class ServerMetrics {
         long shardPeak = 0;
         for (int s = 0; s < ServerMetrics.SHARD_COUNT; s = s + 1) {
             MetricsShard shard = this.shards[s];
-            shardConc = shardConc + shard.concurrent.Load();
-            shardPeak = shardPeak + shard.concurrentPeak.Load();
-            lock (shard) {
+            shardConc = shardConc + shard.LoadConcurrent();
+            shardPeak = shardPeak + shard.LoadPeak();
+            shard.Acquire();
+            try {
                 totReq = totReq + shard.reqCount;
                 totReqErr = totReqErr + shard.reqErrors;
                 totReqFail = totReqFail + shard.reqFailed;
@@ -959,6 +993,8 @@ public class ServerMetrics {
                 totQUs = totQUs + shard.queryTotalUs;
                 if (shard.queryMaxUs > maxQUs) { maxQUs = shard.queryMaxUs; }
                 slowQCnt = slowQCnt + shard.slowQueries.Count;
+            } finally {
+                shard.Release();
             }
         }
         long concTotal = this.concurrent.Load() + shardConc;
