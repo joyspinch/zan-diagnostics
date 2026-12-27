@@ -38,7 +38,7 @@ internal class MetricsShard {
     public List<SlowEntry> slowQueries;
     public int slowQueryWrite;
 
-    public ReqAgg[] routeSlots;
+    public ReqAgg[]? routeSlots;
     public List<ReqAgg> reqAgg;
     public Dictionary<string, ReqAgg> reqIdx;
     public List<SqlAgg> sqlAgg;
@@ -182,22 +182,24 @@ internal class MetricsShard {
         ReqAgg? a = null;
         if (slot >= 0) {
             if (slot >= reqAggCap) { return; }
-            if (this.routeSlots == null || slot >= this.routeSlots.Length) {
+            ReqAgg[]? slots = this.routeSlots;
+            if (slots == null || slot >= slots.Length) {
                 int newLen = reqAggCap;
                 ReqAgg[] next = new ReqAgg[newLen];
-                if (this.routeSlots != null) {
-                    int oldLen = this.routeSlots.Length;
+                if (slots != null) {
+                    int oldLen = slots.Length;
                     int copyLen = oldLen < newLen ? oldLen : newLen;
                     for (int k = 0; k < copyLen; k = k + 1) {
-                        next[k] = this.routeSlots[k];
+                        next[k] = slots[k];
                     }
                 }
                 this.routeSlots = next;
+                slots = next;
             }
-            a = this.routeSlots[slot];
+            a = slots[slot];
             if (a == null) {
                 ReqAgg created = new ReqAgg(method, path);
-                this.routeSlots[slot] = created;
+                slots[slot] = created;
                 this.AddAgg(created);
                 a = created;
             }
