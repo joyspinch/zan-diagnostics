@@ -273,12 +273,12 @@ public class Privileges {
         for (int i = 0; i < tn; i = i + 1) {
             int c = target[i] & 255;
             if (c == 92 || c == 34) {
-                if (i > segStart) { sb.Append(target.Substring(segStart, i - segStart)); }
+                if (i > segStart) { sb.Append(new StringView((nint)target + (nint)segStart, i - segStart)); }
                 sb.Append(c == 92 ? "\\\\" : "\\\"");
                 segStart = i + 1;
             }
         }
-        if (tn > segStart) { sb.Append(target.Substring(segStart, tn - segStart)); }
+        if (tn > segStart) { sb.Append(new StringView((nint)target + (nint)segStart, tn - segStart)); }
         sb.Append("\" with administrator privileges");
         return "osascript -e " + Privileges.ShellQuote(sb.ToString());
         #else

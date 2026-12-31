@@ -42,7 +42,7 @@ public static class DiagnosticBundle {
         StringBuilder sb = new StringBuilder();
         int pos = 0;
         while (idx >= 0) {
-            if (idx > pos) { sb.Append(text.Substring(pos, idx - pos)); }
+            if (idx > pos) { sb.Append(new StringView((nint)text + (nint)pos, idx - pos)); }
             sb.Append(replacement);
             int cur = idx + prefix.Length;
             while (cur < text.Length && DiagnosticBundle.IsPathSegChar(text[cur] & 255)) {
@@ -53,7 +53,7 @@ public static class DiagnosticBundle {
             int nextRel = lo.IndexOf(pLo, pos);
             idx = nextRel >= 0 ? nextRel : (0 - 1);
         }
-        if (pos < text.Length) { sb.Append(text.Substring(pos, text.Length - pos)); }
+        if (pos < text.Length) { sb.Append(new StringView((nint)text + (nint)pos, text.Length - pos)); }
         return sb.ToString();
     }
 
@@ -66,7 +66,7 @@ public static class DiagnosticBundle {
         StringBuilder sb = new StringBuilder();
         int pos = 0;
         while (idx >= 0) {
-            if (idx > pos) { sb.Append(text.Substring(pos, idx - pos)); }
+            if (idx > pos) { sb.Append(new StringView((nint)text + (nint)pos, idx - pos)); }
             sb.Append(replacement);
             int cur = idx + marker.Length;
             while (cur < text.Length && ((text[cur] & 255) == 32 || (text[cur] & 255) == 34 || (text[cur] & 255) == 39)) {
@@ -80,7 +80,7 @@ public static class DiagnosticBundle {
             int nextRel = lo.IndexOf(mLo, pos);
             idx = nextRel >= 0 ? nextRel : (0 - 1);
         }
-        if (pos < text.Length) { sb.Append(text.Substring(pos, text.Length - pos)); }
+        if (pos < text.Length) { sb.Append(new StringView((nint)text + (nint)pos, text.Length - pos)); }
         return sb.ToString();
     }
 
@@ -103,7 +103,7 @@ public static class DiagnosticBundle {
                     right = right + 1;
                 }
                 if (left < i && right > i + 2 && hasDot) {
-                    if (left > pos) { sb.Append(text.Substring(pos, left - pos)); }
+                    if (left > pos) { sb.Append(new StringView((nint)text + (nint)pos, left - pos)); }
                     sb.Append("<redacted-email>");
                     pos = right;
                     i = right;
@@ -113,7 +113,7 @@ public static class DiagnosticBundle {
             i = i + 1;
         }
         if (pos == 0) { return text; }
-        if (pos < n) { sb.Append(text.Substring(pos, n - pos)); }
+        if (pos < n) { sb.Append(new StringView((nint)text + (nint)pos, n - pos)); }
         return sb.ToString();
     }
 
