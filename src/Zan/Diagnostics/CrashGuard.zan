@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Zan.Json;
 
@@ -18,8 +19,29 @@ public static class CrashGuard {
     [DllImport("kernel32", EntryPoint = "RtlCaptureStackBackTrace")]
     private static extern ushort WinCaptureStackBackTrace(uint framesToSkip, uint framesToCapture, nint backTrace, nint backTraceHash);
     #else
-    [DllImport("crt", EntryPoint = "backtrace")]
-    private static extern int PosixBacktrace(nint buffer, int size);
+    [DllImport("crt", EntryPoint = "_Unwind_Backtrace")]
+    private static extern int PosixUnwindBacktrace(nint traceFn, nint arg);
+
+    [DllImport("crt", EntryPoint = "_Unwind_GetIP")]
+    private static extern ulong PosixUnwindGetIP(nint ctx);
+
+    [UnmanagedCallersOnly]
+    private static int UnwindStepCallback(nint ctx, nint arg) {
+        ulong ip = CrashGuard.PosixUnwindGetIP(ctx);
+        if (ip == 0UL) { return 5; }
+        int skip = (int)NativeMemory.At<nint>(arg, 3);
+        if (skip > 0) {
+            NativeMemory.At<nint>(arg, 3) = (nint)(skip - 1);
+            return 0;
+        }
+        int count = (int)NativeMemory.At<nint>(arg, 1);
+        int max = (int)NativeMemory.At<nint>(arg, 2);
+        if (count >= max) { return 5; }
+        nint frames = NativeMemory.At<nint>(arg, 0);
+        NativeMemory.At<nint>(frames, count) = (nint)(ip > 1UL ? (ip - 1UL) : ip);
+        NativeMemory.At<nint>(arg, 1) = (nint)(count + 1);
+        return 0;
+    }
     #endif
 
     private static object guardLock = new object();
@@ -148,7 +170,7 @@ public static class CrashGuard {
         return outBytes.ToStr(0, 2 + n);
     }
 
-    // 采集当前调用线程原生指令指针堆栈（Windows RtlCaptureStackBackTrace / POSIX backtrace），零堆外泄漏。
+    // 采集当前调用线程原生指令指针堆栈（Windows RtlCaptureStackBackTrace / POSIX _Unwind_Backtrace），零堆外泄漏。
     public static List<string> SampleStackFrames(int skipFrames = 1, int maxFrames = 24) {
         List<string> frames = new List<string>();
         int cap = maxFrames;
@@ -169,8 +191,20 @@ public static class CrashGuard {
             }
             int startIdx = 0;
             #else
-            got = CrashGuard.PosixBacktrace(buf, totalCap);
-            int startIdx = (got > skip) ? skip : 0;
+            nint state = NativeMemory.Alloc(4 * ptrSize);
+            if (state != (nint)0) {
+                try {
+                    NativeMemory.At<nint>(state, 0) = buf;
+                    NativeMemory.At<nint>(state, 1) = (nint)0;
+                    NativeMemory.At<nint>(state, 2) = (nint)cap;
+                    NativeMemory.At<nint>(state, 3) = (nint)(skip + 1);
+                    CrashGuard.PosixUnwindBacktrace(NativeMemory.FunctionPointer(CrashGuard.UnwindStepCallback), state);
+                    got = (int)NativeMemory.At<nint>(state, 1);
+                } finally {
+                    NativeMemory.Free(state);
+                }
+            }
+            int startIdx = 0;
             #endif
             if (Environment.Is64BitProcess) {
                 Span<long> sp = new Span<long>(buf, totalCap);

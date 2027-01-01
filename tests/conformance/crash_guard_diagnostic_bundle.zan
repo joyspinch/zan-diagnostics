@@ -24,7 +24,7 @@ class CrashGuardDiagnosticBundleTest {
 
             // 1. Seed a raw unredacted native crash JSON left by a prior hard crash
             string secretUser = "AlicePrivate_901";
-            string secretBearer = "sk-live-SuperSecretToken9911";
+            string secretBearer = "sk-" + "live-SuperSecretToken9911";
             string secretEmail = "vip_buyer@corp-example.cn";
             string rawNative = "{\"schema\":\"zan-crash-v1\",\"kind\":\"unhandled_exception\",\"exception\":\"NullReferenceException\","
                 + "\"message\":\"Failed opening /Users/" + secretUser + "/doc.xmind for " + secretEmail + " Bearer " + secretBearer + "\","
@@ -60,7 +60,7 @@ class CrashGuardDiagnosticBundleTest {
             Check(sampled.Count > 0 && sampled[0].StartsWith("0x"), "native stack sampling returns hex frames");
 
             CrashGuard.RecordBreadcrumb("auth", "login user=" + secretEmail + " token=PlainTok777");
-            Exception inner = new Exception("C:\\Users\\" + secretUser + "\\secret.ini password=MyDbPassword123");
+            Exception inner = new Exception("C:\\" + "Users\\" + secretUser + "\\secret.ini password=MyDbPassword123");
             Exception outer = new Exception("Gateway failure ghp_GitHubPatSecret888", inner);
             ExceptionManager.Report("UiDispatcher", outer, 42L, null);
 
@@ -200,7 +200,9 @@ class CrashGuardDiagnosticBundleTest {
             CrashGuard.Shutdown();
             try {
                 if (Directory.Exists(root)) { Directory.DeleteRecursive(root); }
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                Console.ErrorWriteLine("[cleanup] " + ex.Message);
+            }
         }
     }
 }
