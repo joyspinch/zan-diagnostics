@@ -202,7 +202,7 @@ public class ProcessList {
             string name = ProcessList.BaseName(d);
             int pid = ProcessList.ParseInt(name);
             if (pid > 0) {
-                ProcessEntry e = ProcessList.LinuxEntry(pid);
+                ProcessEntry? e = ProcessList.LinuxEntry(pid);
                 if (e != null) { list.Add(e); }
             }
         }
@@ -210,7 +210,7 @@ public class ProcessList {
     }
 
     // 从 /proc/<pid>/stat 组装条目（exePath 不在此填）；读不到时返回 null。
-    private static ProcessEntry LinuxEntry(int pid) {
+    private static ProcessEntry? LinuxEntry(int pid) {
         // 空格和括号，因此要找到最后一个 ')'。
         string stat = "";
         try {

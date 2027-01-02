@@ -167,8 +167,11 @@ public class Prometheus {
         if (v - v != 0) {
             return v > 0 ? "+Inf" : "-Inf";
         }
-        if (v == (long)v && v >= -9007199254740992 && v <= 9007199254740992) {
-            return Convert.ToString((long)v);
+        if (v >= -9007199254740992.0 && v <= 9007199254740992.0) {
+            double iv = (double)(long)v;
+            if (!(v < iv) && !(v > iv)) {
+                return Convert.ToString((long)v);
+            }
         }
         return Convert.ToString(v);
     }
@@ -575,7 +578,7 @@ public class Prometheus {
                 buf[pos] = (byte)45; buf[pos + 1] = (byte)73; buf[pos + 2] = (byte)110; buf[pos + 3] = (byte)102;
             }
             pos = pos + 4;
-        } else if (v == (double)(long)v && v >= -9007199254740992.0 && v <= 9007199254740992.0) {
+        } else if (v >= -9007199254740992.0 && v <= 9007199254740992.0 && !(v < (double)(long)v) && !(v > (double)(long)v)) {
             pos = Prometheus.WriteLongDec(buf, pos, (long)v);
         } else {
             string fs = Convert.ToString(v);

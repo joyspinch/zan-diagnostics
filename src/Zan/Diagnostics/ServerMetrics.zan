@@ -291,7 +291,7 @@ public class ServerMetrics {
             fs = opened;
             opened.WriteFrom((nint)line, line.Length);
         } catch (Exception _ex) {
-            // best-effort: ignore non-fatal log/telemetry write failure
+            Console.ErrorWriteLine("[ServerMetrics] " + _ex.Message);
         } finally {
             if (fs != null) { fs.Close(); }
         }

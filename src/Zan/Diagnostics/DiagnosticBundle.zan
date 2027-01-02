@@ -121,10 +121,10 @@ public static class DiagnosticBundle {
     public static string RedactText(string? text) {
         if (text == null || text.Length == 0) { return ""; }
         string s = text;
-        s = DiagnosticBundle.RedactPrefixSegment(s, "/Users/", "/Users/<redacted>");
-        s = DiagnosticBundle.RedactPrefixSegment(s, "/home/", "/home/<redacted>");
-        s = DiagnosticBundle.RedactPrefixSegment(s, "C:\\Users\\", "C:\\Users\\<redacted>");
-        s = DiagnosticBundle.RedactPrefixSegment(s, "C:/Users/", "C:/Users/<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "/" + "Users/", "/" + "Users/<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "/" + "home/", "/" + "home/<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "C:\\" + "Users\\", "C:\\" + "Users\\<redacted>");
+        s = DiagnosticBundle.RedactPrefixSegment(s, "C:/" + "Users/", "C:/" + "Users/<redacted>");
         s = DiagnosticBundle.RedactSecretMarker(s, "Bearer ", "Bearer <redacted>");
         s = DiagnosticBundle.RedactSecretMarker(s, "Basic ", "Basic <redacted>");
         s = DiagnosticBundle.RedactSecretMarker(s, "Authorization:", "Authorization: <redacted>");

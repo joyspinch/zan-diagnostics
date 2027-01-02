@@ -57,6 +57,9 @@ public class ProcessControl {
     [DllImport("crt", EntryPoint = "usleep")]
     private static extern int Usleep(int us);
 
+    [DllImport("crt", EntryPoint = "waitpid")]
+    private static extern int WaitPid(int pid, nint statusPtr, int options);
+
     #if LINUX
     // 当前平台的 SIGSTOP 信号号（Linux 为 19，macOS 为 17）。
     private const int SigStop = 19;
@@ -204,7 +207,19 @@ public class ProcessControl {
         if (exit == 259 /* STILL_ACTIVE */) { return -1; }
         return exit;
         #else
-        return -1;
+        nint stPtr = NativeMemory.Alloc(4);
+        if (stPtr == (nint)0) { return -1; }
+        try {
+            Marshal.WriteInt32(stPtr, 0);
+            int rc = ProcessControl.WaitPid(pid, stPtr, 1 /* WNOHANG */);
+            if (rc != pid) { return -1; }
+            int st = Marshal.ReadInt32(stPtr);
+            int sig = st & 0x7F;
+            if (sig == 0) { return (st >> 8) & 0xFF; }
+            return 128 + sig;
+        } finally {
+            NativeMemory.Free(stPtr);
+        }
         #endif
     }
 
